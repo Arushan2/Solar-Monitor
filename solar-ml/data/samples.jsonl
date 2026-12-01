@@ -1565,3 +1565,6 @@
 {"timestamp": "2026-12-01T20:49:52.484Z", "hour_float": 2.32, "is_full_sun": false, "pv_kw": 0.0, "load_kw": 0.089, "batt_kw": 0.054, "grid_kw": 0.63, "soc_pct": 20.0, "mode_id": 0}
 {"timestamp": "2026-12-01T20:50:52.534Z", "hour_float": 2.33, "is_full_sun": false, "pv_kw": 0.0, "load_kw": 0.083, "batt_kw": 0.053, "grid_kw": 0.621, "soc_pct": 20.0, "mode_id": 0}
 {"timestamp": "2026-12-01T20:51:52.000Z", "hour_float": 2.35, "is_full_sun": false, "pv_kw": 0.0, "load_kw": 0.081, "batt_kw": 0.05, "grid_kw": 0.621, "soc_pct": 20.0, "mode_id": 0}
+{"timestamp": "2026-12-01T20:52:51.955Z", "hour_float": 2.37, "is_full_sun": false, "pv_kw": 0.0, "load_kw": 0.077, "batt_kw": 0.056, "grid_kw": 0.612, "soc_pct": 20.0, "mode_id": 0}
+{"timestamp": "2026-12-01T20:53:52.743Z", "hour_float": 2.38, "is_full_sun": false, "pv_kw": 0.0, "load_kw": 0.078, "batt_kw": 0.055, "grid_kw": 0.612, "soc_pct": 20.0, "mode_id": 0}
+{"timestamp": "2026-12-01T20:54:52.401Z", "hour_float": 2.4, "is_full_sun": false, "pv_kw": 0.0, "load_kw": 0.083, "batt_kw": 0.058, "grid_kw": 0.612, "soc_pct": 20.0, "mode_id": 0}

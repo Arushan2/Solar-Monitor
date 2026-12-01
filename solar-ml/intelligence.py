@@ -11,7 +11,6 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import numpy as np
-from sklearn.ensemble import IsolationForest, RandomForestClassifier, RandomForestRegressor
 
 # Hardware & Site Constants (STH-3~6KTL-LS-P Manual + Site Profile)
 INVERTER_MODEL = "STH-5KTL-LS-P"
@@ -395,10 +394,12 @@ def compute_smart_insights(
 class MLState:
     samples_path: Path
     samples: list[dict[str, Any]]
-    anomaly_model: IsolationForest | None = None
-    pv_model: RandomForestRegressor | None = None
-    load_model: RandomForestRegressor | None = None
-    mode_classifier: RandomForestClassifier | None = None
+    X_train: np.ndarray | None = None
+    X_mean: np.ndarray | None = None
+    X_std: np.ndarray | None = None
+    y_pv: np.ndarray | None = None
+    y_load: np.ndarray | None = None
+    y_mode: np.ndarray | None = None
     model_trained: bool = False
     last_trained_at: str | None = None
     mode_counts: dict[str, int] | None = None
@@ -462,26 +463,15 @@ class MLState:
         if len(self.samples) < MIN_TRAIN_SAMPLES:
             raise ValueError(f"Need at least {MIN_TRAIN_SAMPLES} samples to train (have {len(self.samples)}).")
         X = np.array([self._feature_vector(r) for r in self.samples], dtype=float)
-        y_pv = np.array([float(r.get("pv_kw", 0.0)) for r in self.samples], dtype=float)
-        y_load = np.array([float(r.get("load_kw", 0.0)) for r in self.samples], dtype=float)
-        y_mode = np.array([int(r.get("mode_id", 0)) for r in self.samples], dtype=int)
-
-        self.anomaly_model = IsolationForest(contamination=0.06, random_state=42)
-        self.anomaly_model.fit(X)
-
-        # Time + shading + SOC + mode -> expected PV & expected Load
-        self.pv_model = RandomForestRegressor(n_estimators=60, random_state=42)
-        self.pv_model.fit(X[:, [0, 1, 6, 7]], y_pv)
-
-        self.load_model = RandomForestRegressor(n_estimators=60, random_state=42)
-        self.load_model.fit(X[:, [0, 1, 6, 7]], y_load)
-
-        # Power flow -> mode classifier
-        self.mode_classifier = RandomForestClassifier(n_estimators=60, random_state=42)
-        self.mode_classifier.fit(X[:, [0, 2, 3, 4, 5, 6]], y_mode)
+        self.X_train = X
+        self.X_mean = X.mean(axis=0)
+        self.X_std = np.where(X.std(axis=0) > 1e-6, X.std(axis=0), 1.0)
+        self.y_pv = np.array([float(r.get("pv_kw", 0.0)) for r in self.samples], dtype=float)
+        self.y_load = np.array([float(r.get("load_kw", 0.0)) for r in self.samples], dtype=float)
+        self.y_mode = np.array([int(r.get("mode_id", 0)) for r in self.samples], dtype=int)
 
         counts: dict[str, int] = {}
-        for mid in y_mode:
+        for mid in self.y_mode:
             name = ID_TO_MODE.get(int(mid), "General Mode")
             counts[name] = counts.get(name, 0) + 1
         self.mode_counts = counts
@@ -496,7 +486,7 @@ class MLState:
         }
 
     def score(self, row: dict[str, Any]) -> dict[str, Any]:
-        if not self.model_trained or self.anomaly_model is None or self.pv_model is None:
+        if not self.model_trained or self.X_train is None or self.X_mean is None or self.X_std is None:
             return {
                 "anomaly": False,
                 "expected_pv_kw": None,
@@ -505,22 +495,41 @@ class MLState:
                 "mode_confidence": None,
                 "model_trained": False,
             }
-        vec = np.array([self._feature_vector(row)], dtype=float)
-        pred_anom = int(self.anomaly_model.predict(vec)[0])
-        expected_pv = float(self.pv_model.predict(vec[:, [0, 1, 6, 7]])[0])
-        expected_load = float(self.load_model.predict(vec[:, [0, 1, 6, 7]])[0]) if self.load_model else 0.0
+        vec = np.array(self._feature_vector(row), dtype=float)
+        z_vec = (vec - self.X_mean) / self.X_std
+        z_train = (self.X_train - self.X_mean) / self.X_std
 
-        predicted_mode = None
-        mode_confidence = None
-        if self.mode_classifier is not None:
-            probs = self.mode_classifier.predict_proba(vec[:, [0, 2, 3, 4, 5, 6]])[0]
-            classes = self.mode_classifier.classes_
-            best_idx = int(np.argmax(probs))
-            predicted_mode = ID_TO_MODE.get(int(classes[best_idx]), "General Mode")
-            mode_confidence = round(float(probs[best_idx]), 2)
+        # Nearest-neighbor distance for anomaly detection
+        dists = np.linalg.norm(z_train - z_vec, axis=1)
+        min_dist = float(np.min(dists))
+        anomaly = min_dist > 3.2
+
+        # k-NN regression (time, shading, soc, mode -> expected PV & Load)
+        k = min(9, len(self.X_train))
+        reg_cols = [0, 1, 6, 7]
+        reg_dists = np.linalg.norm(z_train[:, reg_cols] - z_vec[reg_cols], axis=1)
+        nn_idx = np.argpartition(reg_dists, k - 1)[:k]
+        weights = 1.0 / (reg_dists[nn_idx] + 0.1)
+        weights /= weights.sum()
+        expected_pv = float(np.sum(self.y_pv[nn_idx] * weights))
+        expected_load = float(np.sum(self.y_load[nn_idx] * weights))
+
+        # k-NN mode classifier (time, pv, load, batt, grid, soc -> mode)
+        cls_cols = [0, 2, 3, 4, 5, 6]
+        cls_dists = np.linalg.norm(z_train[:, cls_cols] - z_vec[cls_cols], axis=1)
+        cls_idx = np.argpartition(cls_dists, k - 1)[:k]
+        cls_weights = 1.0 / (cls_dists[cls_idx] + 0.1)
+        cls_weights /= cls_weights.sum()
+        mode_scores: dict[int, float] = {}
+        for idx, w in zip(cls_idx, cls_weights):
+            m = int(self.y_mode[idx])
+            mode_scores[m] = mode_scores.get(m, 0.0) + float(w)
+        best_mode_id = max(mode_scores, key=mode_scores.get)
+        predicted_mode = ID_TO_MODE.get(best_mode_id, "General Mode")
+        mode_confidence = round(mode_scores[best_mode_id], 2)
 
         return {
-            "anomaly": pred_anom == -1,
+            "anomaly": anomaly,
             "expected_pv_kw": round(max(0.0, expected_pv), 2),
             "expected_load_kw": round(max(0.0, expected_load), 2),
             "predicted_mode": predicted_mode,
