@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.solar-monitor-sessions.json
+.whatsapp.json
+.env
+.env.*
+solar-ml/.venv/
+solar-ml/data/
+.pytest_cache/
+__pycache__/
+*.pyc

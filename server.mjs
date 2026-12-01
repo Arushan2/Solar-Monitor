@@ -1,8 +1,9 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { extname, join, normalize } from 'node:path'
 
+const IS_VERCEL = Boolean(process.env.VERCEL)
 const portal = 'https://www.sunways-portal.com'
 const SESSION_FILE = join(process.cwd(), '.solar-monitor-sessions.json')
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30 // 30 days
@@ -84,10 +85,68 @@ function cookies(request) {
 }
 
 function setCookie(response, name, value, maxAge = '') {
-  response.setHeader(
-    'Set-Cookie',
-    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${maxAge ? `; Max-Age=${maxAge}` : ''}`,
-  )
+  const cookieStr = `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${maxAge ? `; Max-Age=${maxAge}` : ''}`
+  const existing = response.getHeader('Set-Cookie')
+  if (existing) {
+    response.setHeader('Set-Cookie', Array.isArray(existing) ? [...existing, cookieStr] : [existing, cookieStr])
+  } else {
+    response.setHeader('Set-Cookie', cookieStr)
+  }
+}
+
+const TOKEN_KEY = createHash('sha256')
+  .update(process.env.SESSION_SECRET || WHATSAPP_VERIFY_TOKEN || 'solar-monitor-local-key')
+  .digest()
+
+function encryptSessionToken(session) {
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', TOKEN_KEY, iv)
+  const payload = JSON.stringify({
+    stationId: session.stationId,
+    runType: session.runType ?? 0,
+    accessToken: session.accessToken,
+    refreshToken: session.refreshToken || '',
+    portalCookies: [...session.portalCookies.entries()],
+  })
+  const enc = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()])
+  const tag = cipher.getAuthTag()
+  return Buffer.concat([iv, tag, enc]).toString('base64url')
+}
+
+function decryptSessionToken(token) {
+  if (!token) return null
+  try {
+    const buf = Buffer.from(token, 'base64url')
+    const iv = buf.subarray(0, 12)
+    const tag = buf.subarray(12, 28)
+    const enc = buf.subarray(28)
+    const decipher = createDecipheriv('aes-256-gcm', TOKEN_KEY, iv)
+    decipher.setAuthTag(tag)
+    const data = JSON.parse(decipher.update(enc, undefined, 'utf8') + decipher.final('utf8'))
+    if (!data?.accessToken || !data?.stationId) return null
+    return {
+      stationId: String(data.stationId),
+      runType: data.runType ?? 0,
+      accessToken: data.accessToken,
+      refreshToken: data.refreshToken || '',
+      portalCookies: new Map(Array.isArray(data.portalCookies) ? data.portalCookies : []),
+    }
+  } catch {
+    return null
+  }
+}
+
+async function resolveActiveSession(preferredSession) {
+  if (preferredSession) return preferredSession
+  const first = sessions.values().next().value
+  if (first) return first
+  const email = process.env.SUNWAYS_EMAIL
+  const password = process.env.SUNWAYS_PASSWORD
+  const stationId = process.env.SUNWAYS_STATION_ID || '1969676104058744834'
+  if (!email || !password) return null
+  const envSession = { email, password, stationId: String(stationId), portalCookies: new Map() }
+  await login(envSession)
+  return envSession
 }
 
 function json(response, status, body) {
@@ -523,10 +582,15 @@ function serveIndex(response) {
   createReadStream(target).pipe(response)
 }
 
-createServer(async (request, response) => {
+async function handler(request, response) {
   try {
-    const sessionId = cookies(request).solar_monitor_session
-    const session = sessions.get(sessionId)
+    const reqCookies = cookies(request)
+    const sessionId = reqCookies.solar_monitor_session
+    let session = sessions.get(sessionId)
+    if (!session && reqCookies.solar_monitor_token) {
+      session = decryptSessionToken(reqCookies.solar_monitor_token)
+      if (session && sessionId) sessions.set(sessionId, session)
+    }
     const url = new URL(request.url || '/', 'http://localhost')
     const pathname = url.pathname
 
@@ -546,17 +610,19 @@ createServer(async (request, response) => {
       const nextSession = { email, password, stationId: String(stationId), portalCookies: new Map() }
       await login(nextSession)
       sessions.set(id, nextSession)
-      saveSessions()
+      if (!IS_VERCEL) saveSessions()
       setCookie(response, 'solar_monitor_session', id, SESSION_MAX_AGE)
+      setCookie(response, 'solar_monitor_token', encryptSessionToken(nextSession), SESSION_MAX_AGE)
       return json(response, 200, { authenticated: true, stationId: nextSession.stationId })
     }
 
     if (request.method === 'POST' && pathname === '/api/session/logout') {
       if (sessionId) {
         sessions.delete(sessionId)
-        saveSessions()
+        if (!IS_VERCEL) saveSessions()
       }
       setCookie(response, 'solar_monitor_session', '', 0)
+      setCookie(response, 'solar_monitor_token', '', 0)
       return json(response, 200, { ok: true })
     }
 
@@ -644,7 +710,7 @@ createServer(async (request, response) => {
         const from = msg?.from
         const text = String(msg?.text?.body || '').trim().toLowerCase()
         if (from && /report|status|health|solar/.test(text)) {
-          const activeSession = sessions.values().next().value
+          const activeSession = await resolveActiveSession(session)
           const reportText = await buildWhatsAppReport(activeSession)
           await sendWhatsAppText(from, reportText).catch(() => null)
         }
@@ -652,8 +718,18 @@ createServer(async (request, response) => {
       }
     }
 
+    if (pathname === '/api/cron/whatsapp' && request.method === 'GET') {
+      if (process.env.CRON_SECRET && request.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
+        return json(response, 401, { message: 'Unauthorized cron request.' })
+      }
+      const activeSession = await resolveActiveSession(session)
+      const text = await buildWhatsAppReport(activeSession)
+      const result = await sendWhatsAppText(WHATSAPP_TO, text)
+      return json(response, 200, { ok: true, result })
+    }
+
     if (pathname === '/api/whatsapp/report' && request.method === 'GET') {
-      const activeSession = session || sessions.values().next().value
+      const activeSession = await resolveActiveSession(session)
       const text = await buildWhatsAppReport(activeSession)
       return json(response, 200, {
         callbackPath: '/webhook/whatsapp',
@@ -666,7 +742,7 @@ createServer(async (request, response) => {
 
     if ((pathname === '/api/whatsapp/send-test' || pathname === '/api/whatsapp/send') && request.method === 'POST') {
       const body = await requestBody(request).catch(() => ({}))
-      const activeSession = session || sessions.values().next().value
+      const activeSession = await resolveActiveSession(session)
       const text = await buildWhatsAppReport(activeSession)
       const recipient = (body?.to || WHATSAPP_TO).replace(/[^\d]/g, '')
       const result = await sendWhatsAppText(recipient, text)
@@ -680,10 +756,15 @@ createServer(async (request, response) => {
       raw: error instanceof PortalError ? error.raw : null,
     })
   }
-})
-  .listen(port, '127.0.0.1', () => {
+}
+
+export default handler
+
+if (!IS_VERCEL) {
+  createServer(handler).listen(port, '127.0.0.1', () => {
     console.log(`Solar Monitor is running at http://localhost:${port}`)
   })
+}
 
 async function buildWhatsAppReport(activeSession) {
   const [liveRes, dayChartRes, monthChartRes, devRes] = await Promise.all([
@@ -768,40 +849,42 @@ async function sendWhatsAppText(to, bodyText) {
   return data
 }
 
-// Background keepalive every 55s (matching Sunways portal's 60s heartbeat)
-setInterval(async () => {
-  for (const session of sessions.values()) {
-    try {
-      await keepalive(session)
-    } catch {
-      // ignore transient keepalive errors; next API call will handle auth
+if (!IS_VERCEL) {
+  // Background keepalive every 55s (matching Sunways portal's 60s heartbeat)
+  setInterval(async () => {
+    for (const session of sessions.values()) {
+      try {
+        await keepalive(session)
+      } catch {
+        // ignore transient keepalive errors; next API call will handle auth
+      }
     }
-  }
-}, 55_000)
+  }, 55_000)
 
-// Scheduled WhatsApp reports at 12:00 PM, 5:00 PM, and 8:00 PM (Asia/Colombo)
-setInterval(async () => {
-  if (!WHATSAPP_ACCESS_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_TO) return
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Colombo',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(new Date())
-  const get = (t) => parts.find((p) => p.type === t)?.value || ''
-  const hhmm = `${get('hour')}:${get('minute')}`
-  const slotKey = `${get('year')}-${get('month')}-${get('day')} ${hhmm}`
-  if (!REPORT_HOURS_SLOTS.has(hhmm) || slotKey === lastReportSlotSent) return
-  lastReportSlotSent = slotKey
-  try {
-    const activeSession = sessions.values().next().value
-    const report = await buildWhatsAppReport(activeSession)
-    await sendWhatsAppText(WHATSAPP_TO, report)
-    console.log(`[whatsapp] Sent scheduled ${hhmm} report to ${WHATSAPP_TO}`)
-  } catch (err) {
-    console.error('[whatsapp scheduled error]', err.message)
-  }
-}, 30_000)
+  // Scheduled WhatsApp reports at 12:00 PM, 5:00 PM, and 8:00 PM (Asia/Colombo)
+  setInterval(async () => {
+    if (!WHATSAPP_ACCESS_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_TO) return
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Colombo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date())
+    const get = (t) => parts.find((p) => p.type === t)?.value || ''
+    const hhmm = `${get('hour')}:${get('minute')}`
+    const slotKey = `${get('year')}-${get('month')}-${get('day')} ${hhmm}`
+    if (!REPORT_HOURS_SLOTS.has(hhmm) || slotKey === lastReportSlotSent) return
+    lastReportSlotSent = slotKey
+    try {
+      const activeSession = await resolveActiveSession(null)
+      const report = await buildWhatsAppReport(activeSession)
+      await sendWhatsAppText(WHATSAPP_TO, report)
+      console.log(`[whatsapp] Sent scheduled ${hhmm} report to ${WHATSAPP_TO}`)
+    } catch (err) {
+      console.error('[whatsapp scheduled error]', err.message)
+    }
+  }, 30_000)
+}
