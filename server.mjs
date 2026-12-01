@@ -1,0 +1,807 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { extname, join, normalize } from 'node:path'
+
+const portal = 'https://www.sunways-portal.com'
+const SESSION_FILE = join(process.cwd(), '.solar-monitor-sessions.json')
+const SESSION_MAX_AGE = 60 * 60 * 24 * 30 // 30 days
+const sessions = new Map()
+const port = Number(process.env.PORT || 8787)
+
+const WHATSAPP_CONFIG_FILE = join(process.cwd(), '.whatsapp.json')
+function loadWhatsAppConfig() {
+  try {
+    if (existsSync(WHATSAPP_CONFIG_FILE)) return JSON.parse(readFileSync(WHATSAPP_CONFIG_FILE, 'utf8'))
+  } catch {
+    // ignore corrupt whatsapp config
+  }
+  return {}
+}
+const waCfg = loadWhatsAppConfig()
+const WHATSAPP_VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || waCfg.verifyToken || 'sunways_solar_verify_2026'
+const WHATSAPP_ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN || waCfg.accessToken || ''
+const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID || waCfg.phoneNumberId || ''
+const WHATSAPP_TO = (process.env.WHATSAPP_TO || waCfg.to || '').replace(/[^\d]/g, '')
+const REPORT_HOURS_SLOTS = new Set(['12:00', '17:00', '20:00'])
+let lastReportSlotSent = ''
+
+function loadSessions() {
+  if (!existsSync(SESSION_FILE)) return
+  try {
+    const saved = JSON.parse(readFileSync(SESSION_FILE, 'utf8'))
+    for (const [id, entry] of Object.entries(saved || {})) {
+      if (entry?.accessToken && entry?.stationId) {
+        sessions.set(id, {
+          stationId: entry.stationId,
+          runType: entry.runType ?? 0,
+          accessToken: entry.accessToken,
+          refreshToken: entry.refreshToken || '',
+          portalCookies: new Map(Array.isArray(entry.portalCookies) ? entry.portalCookies : []),
+        })
+      }
+    }
+  } catch {
+    // ignore corrupt session file
+  }
+}
+
+function saveSessions() {
+  try {
+    const serialized = {}
+    for (const [id, s] of sessions.entries()) {
+      serialized[id] = {
+        stationId: s.stationId,
+        runType: s.runType ?? 0,
+        accessToken: s.accessToken,
+        refreshToken: s.refreshToken || '',
+        portalCookies: [...s.portalCookies.entries()],
+      }
+    }
+    writeFileSync(SESSION_FILE, JSON.stringify(serialized, null, 2), { mode: 0o600 })
+  } catch {
+    // ignore write failure
+  }
+}
+
+loadSessions()
+
+class PortalError extends Error {
+  constructor(message, status, raw) {
+    super(message)
+    this.status = status
+    this.raw = raw
+  }
+}
+
+function cookies(request) {
+  return Object.fromEntries(
+    (request.headers.cookie || '')
+      .split(';')
+      .map((part) => part.trim().split(/=(.*)/s))
+      .filter(([key]) => key),
+  )
+}
+
+function setCookie(response, name, value, maxAge = '') {
+  response.setHeader(
+    'Set-Cookie',
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${maxAge ? `; Max-Age=${maxAge}` : ''}`,
+  )
+}
+
+function json(response, status, body) {
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  })
+  response.end(JSON.stringify(body))
+}
+
+async function requestBody(request) {
+  let text = ''
+  for await (const chunk of request) {
+    text += chunk
+    if (text.length > 32_768) throw new Error('Request body too large')
+  }
+  return text ? JSON.parse(text) : {}
+}
+
+function addPortalCookies(session, response) {
+  const values =
+    response.headers.getSetCookie?.() ||
+    (response.headers.get('set-cookie') ? [response.headers.get('set-cookie')] : [])
+  for (const value of values) {
+    const [pair] = value.split(';')
+    const index = pair.indexOf('=')
+    if (index > 0) session.portalCookies.set(pair.slice(0, index), pair.slice(index + 1))
+  }
+}
+
+async function portalRequest(session, path, options = {}) {
+  const headers = new Headers(options.headers || {})
+  if (session?.portalCookies.size) {
+    headers.set(
+      'Cookie',
+      [...session.portalCookies].map(([name, value]) => `${name}=${value}`).join('; '),
+    )
+  }
+  const response = await fetch(`${portal}${path}`, { ...options, headers, redirect: 'manual' })
+  if (session) addPortalCookies(session, response)
+  return response
+}
+
+async function login(session) {
+  const encodedEmail = new URLSearchParams({ email: session.email })
+  const checked = await portalRequest(session, '/account/v1/user/emailExists', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+      'Accept-Language': 'en-US',
+      timezone: 'Asia/Colombo',
+    },
+    body: encodedEmail,
+  })
+  if (!checked.ok) throw new Error('The portal could not validate the email address.')
+
+  // The official client uses Base64(MD5(plain password) rendered as hex text).
+  const passwordHash = createHash('md5').update(session.password).digest('hex')
+  const password = Buffer.from(passwordHash, 'utf8').toString('base64')
+  const auth = await portalRequest(session, '/account/v1/authLogin', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json; charset=UTF-8',
+      'Accept-Language': 'en-US',
+      token: '',
+    },
+    body: JSON.stringify({ email: session.email.trim(), password, channel: 1 }),
+  })
+  const authData = await auth.json().catch(() => null)
+  const authState = authData?.data ?? authData
+  if (!auth.ok || typeof authState !== 'string' || !authState) {
+    throw new Error(authData?.error_description || authData?.msg || 'Sunways login failed.')
+  }
+
+  // Exchange PKCE authorization code for the API access token.
+  if (!session.portalCookies.size) {
+    throw new Error('The portal did not establish an authorization session.')
+  }
+  const codeVerifier = randomBytes(48).toString('base64url')
+  const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url')
+  const redirectUri = `${portal}/callback`
+  const authorize = new URLSearchParams({
+    response_type: 'code',
+    client_id: 'sunways_portal_pc',
+    redirect_uri: redirectUri,
+    scope: 'all',
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+  })
+  const authorized = await portalRequest(session, `/account/v1/authorize?${authorize}`)
+  const callbackLocation = authorized.headers.get('location')
+  const callbackUrl = callbackLocation ? new URL(callbackLocation, portal) : null
+  const code = callbackUrl?.searchParams.get('code')
+  if (!code) throw new Error('The portal did not return an authorization code.')
+
+  const exchange = new URLSearchParams({
+    grant_type: 'authorization_code',
+    client_id: 'sunways_portal_pc',
+    code,
+    code_verifier: codeVerifier,
+    redirect_uri: redirectUri,
+    channel: '1',
+  })
+  const tokenResponse = await portalRequest(session, '/account/v1/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: exchange,
+  })
+  const tokenData = await tokenResponse.json().catch(() => null)
+  if (!tokenResponse.ok || !tokenData?.access_token) {
+    throw new Error(
+      tokenData?.msg || tokenData?.error_description || 'The portal did not return an access token.',
+    )
+  }
+  session.accessToken = tokenData.access_token
+  session.refreshToken = tokenData.refresh_token || ''
+}
+
+function isAuthFailure(response, raw) {
+  if (response.status === 401 || response.status === 403) return true
+  const code = String(raw?.code || '')
+  const msg = String(raw?.msg || raw?.message || '')
+  return code.startsWith('auth_') || /session has expired|please log in|token.*expired|unauthorized/i.test(msg)
+}
+
+async function refreshAccessToken(session) {
+  const body = new URLSearchParams({ grant_type: 'refresh_token' })
+  const response = await portalRequest(session, '/account/v1/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  })
+  const tokenData = await response.json().catch(() => null)
+  if (!response.ok || !tokenData?.access_token) {
+    throw new PortalError(
+      tokenData?.msg || tokenData?.error_description || 'Session refresh failed.',
+      response.status || 401,
+      tokenData,
+    )
+  }
+  session.accessToken = tokenData.access_token
+  if (tokenData.refresh_token) session.refreshToken = tokenData.refresh_token
+  saveSessions()
+  return true
+}
+
+async function reauthenticate(session) {
+  try {
+    await refreshAccessToken(session)
+    return
+  } catch (refreshError) {
+    if (session.email && session.password) {
+      await login(session)
+      saveSessions()
+      return
+    }
+    throw refreshError
+  }
+}
+
+async function keepalive(session) {
+  const headers = () => ({
+    token: session.accessToken,
+    Authorization: `Bearer ${session.accessToken}`,
+    Accept: '*/*',
+    'Accept-Language': 'en-US',
+    ver: 'pc',
+  })
+
+  let response = await portalRequest(session, '/monitor/auth/keepalive', { headers: headers() })
+  let raw = await response.json().catch(() => null)
+  let refreshed = false
+
+  if (isAuthFailure(response, raw) || raw?.data === false) {
+    await reauthenticate(session)
+    refreshed = true
+    response = await portalRequest(session, '/monitor/auth/keepalive', { headers: headers() })
+    raw = await response.json().catch(() => null)
+  }
+
+  if (!response.ok || isAuthFailure(response, raw)) {
+    throw new PortalError(
+      raw?.msg || raw?.message || `Keepalive failed (${response.status}).`,
+      401,
+      raw,
+    )
+  }
+  saveSessions()
+  return { alive: Boolean(raw?.data ?? true), refreshed, raw }
+}
+
+async function portalApi(session, path, options = {}) {
+  const buildHeaders = () => ({
+    token: session.accessToken,
+    Authorization: `Bearer ${session.accessToken}`,
+    Accept: '*/*',
+    'Accept-Language': 'en-US',
+    ver: 'pc',
+    ...(options.headers || {}),
+  })
+
+  let response = await portalRequest(session, path, { ...options, headers: buildHeaders() })
+  let raw = await response.json().catch(() => null)
+
+  if (isAuthFailure(response, raw)) {
+    await reauthenticate(session)
+    response = await portalRequest(session, path, { ...options, headers: buildHeaders() })
+    raw = await response.json().catch(() => null)
+
+    // If refresh_token issued a JWT but backend still rejects with auth_*, try full login if credentials exist.
+    if (isAuthFailure(response, raw)) {
+      if (session.email && session.password) {
+        await login(session)
+        saveSessions()
+        response = await portalRequest(session, path, { ...options, headers: buildHeaders() })
+        raw = await response.json().catch(() => null)
+      }
+      if (isAuthFailure(response, raw)) {
+        throw new PortalError(
+          raw?.msg || 'Your Sunways session expired. Please sign in again.',
+          401,
+          raw,
+        )
+      }
+    }
+  }
+
+  if (!response.ok) {
+    throw new PortalError(
+      raw?.msg || raw?.message || `Portal request failed (${response.status}).`,
+      response.status,
+      raw,
+    )
+  }
+  return { status: response.status, data: raw?.data ?? raw?.result ?? raw, raw }
+}
+
+function defaultDateForPeriod(period) {
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  if (period === 'month') return `${now.getFullYear()}-${pad(now.getMonth() + 1)}`
+  if (period === 'year') return String(now.getFullYear())
+  if (period === 'total') return ''
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+async function live(session) {
+  const [overviewRes, basicRes] = await Promise.all([
+    portalApi(
+      session,
+      `/monitor/core/power/station/overview/getSingleStationOverview?id=${encodeURIComponent(session.stationId)}`,
+    ),
+    portalApi(
+      session,
+      `/monitor/core/power/station/overview/getBasicInformation?id=${encodeURIComponent(session.stationId)}`,
+    ).catch((err) => ({ data: null, raw: { error: err.message } })),
+  ])
+
+  const overview = overviewRes.data || {}
+  const basic = basicRes.data || {}
+  session.runType = overview.runType ?? session.runType ?? 0
+
+  return {
+    endpoint: '/monitor/core/power/station/overview/getSingleStationOverview',
+    status: overviewRes.status,
+    data: { ...basic, ...overview },
+    basic,
+    raw: { overview: overviewRes.raw, basic: basicRes.raw },
+  }
+}
+
+async function chart(session, period, requestedDate, tzOffset) {
+  const durationType = { day: 1, month: 2, year: 3, total: 4 }[period] || 1
+  const date = requestedDate !== null && requestedDate !== undefined ? requestedDate : defaultDateForPeriod(period)
+  const timeZoneOffset = String(tzOffset || -new Date().getTimezoneOffset() || 330)
+
+  const buildParams = (curveType) =>
+    new URLSearchParams({
+      id: session.stationId,
+      durationType: String(durationType),
+      curveType: String(curveType),
+      date: period === 'total' ? '' : date,
+      stationType: String(session.runType ?? 0),
+      timeZoneOffset,
+      isReal: '1',
+    })
+
+  // For Day view, fetch both power curves (1000) and battery SOC curve (1001) in parallel.
+  const [mainRes, socRes] = await Promise.all([
+    portalApi(session, `/monitor/core/power/station/overview/getGridConnectedData?${buildParams(1000)}`),
+    period === 'day'
+      ? portalApi(
+        session,
+        `/monitor/core/power/station/overview/getGridConnectedData?${buildParams(1001)}`,
+      ).catch(() => null)
+      : Promise.resolve(null),
+  ])
+
+  const mainCurve = Array.isArray(mainRes.data?.curve) ? mainRes.data.curve : []
+  const socCurve = Array.isArray(socRes?.data?.curve) ? socRes.data.curve : []
+
+  let mergedCurve = mainCurve
+  if (period === 'day' && socCurve.length) {
+    const socByTime = new Map(socCurve.map((pt) => [pt.dateStamp || pt.date, pt.soc]))
+    mergedCurve = mainCurve.map((pt) => {
+      const key = pt.dateStamp || pt.date
+      return socByTime.has(key) ? { ...pt, soc: socByTime.get(key) } : pt
+    })
+  }
+
+  return {
+    period,
+    date,
+    status: mainRes.status,
+    data: {
+      ...(mainRes.data || {}),
+      curve: mergedCurve,
+    },
+    raw: { main: mainRes.raw, soc: socRes?.raw || null },
+  }
+}
+
+async function weather(session, location, timezone) {
+  const params = new URLSearchParams({ location, timezone: timezone || 'Asia/Colombo' })
+  return portalApi(session, `/monitor/core/power/station/overview/getWeatherInfo?${params}`, {
+    method: 'POST',
+  })
+}
+
+async function devices(session) {
+  return portalApi(
+    session,
+    `/monitor/core/device/getListByStation/${encodeURIComponent(session.stationId)}`,
+  )
+}
+
+async function deviceInfo(session, deviceId, deviceSn) {
+  const [infoRes, cumulativeRes] = await Promise.all([
+    portalApi(
+      session,
+      `/monitor/core/device/getSingleDeviceInfo?id=${encodeURIComponent(deviceId)}`,
+    ),
+    deviceSn
+      ? portalApi(
+        session,
+        `/monitor/core/cumulative/power/generation/device?deviceSn=${encodeURIComponent(deviceSn)}`,
+      ).catch(() => null)
+      : Promise.resolve(null),
+  ])
+  return {
+    status: infoRes.status,
+    data: {
+      ...(infoRes.data || {}),
+      cumulative: cumulativeRes?.data || null,
+    },
+    raw: { info: infoRes.raw, cumulative: cumulativeRes?.raw || null },
+  }
+}
+
+async function deviceHistory(session, { deviceSn, deviceType, period, date, iecPath, tzOffset }) {
+  const timeZoneOffset = Number(tzOffset || -new Date().getTimezoneOffset() || 330)
+  const targetDate = date || defaultDateForPeriod(period === 'month' ? 'month' : 'day')
+
+  if (period === 'month') {
+    const res = await portalApi(session, '/monitor/core/curve/device/queryBwPowerDayCurve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({
+        deviceSn,
+        stationId: session.stationId,
+        deviceType: Number(deviceType || 2),
+        time: targetDate.slice(0, 7),
+        timeZoneOffset,
+      }),
+    })
+    return { period: 'month', date: targetDate.slice(0, 7), curve: res.data?.curve || [], raw: res.raw }
+  }
+
+  if (iecPath) {
+    const paths = iecPath.split(',').map((s) => s.trim()).filter(Boolean)
+    const res = await portalApi(session, '/monitor/core/curve/device/queryRealTimeData', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({
+        deviceSn,
+        stationId: session.stationId,
+        iecPath: paths,
+        time: targetDate,
+        timeZoneOffset,
+      }),
+    })
+    const points = Array.isArray(res.data)
+      ? res.data.map((pt) => ({ dateStamp: pt.dataTime, ...(pt.data || {}) }))
+      : []
+    return { period: 'day', date: targetDate, curve: points, raw: res.raw }
+  }
+
+  const res = await portalApi(session, '/monitor/core/curve/device/queryBwPowerCurve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+    body: JSON.stringify({
+      deviceSn,
+      stationId: session.stationId,
+      deviceType: Number(deviceType || 2),
+      time: targetDate,
+      timeZoneOffset,
+    }),
+  })
+  const points = Array.isArray(res.data?.curve)
+    ? res.data.curve.map((pt) => ({ dateStamp: pt.dataTime, ...(pt.data || {}) }))
+    : []
+  return { period: 'day', date: targetDate, curve: points, raw: res.raw }
+}
+
+function serveFile(request, response) {
+  const requested = request.url === '/' ? '/index.html' : request.url.split('?')[0]
+  const target = normalize(join(process.cwd(), 'dist', requested))
+  if (!target.startsWith(join(process.cwd(), 'dist')) || !existsSync(target)) return serveIndex(response)
+  const contentType =
+    { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }[
+    extname(target)
+    ] || 'application/octet-stream'
+  response.writeHead(200, { 'Content-Type': contentType })
+  createReadStream(target).pipe(response)
+}
+
+function serveIndex(response) {
+  const target = join(process.cwd(), 'dist', 'index.html')
+  if (!existsSync(target)) {
+    return json(response, 503, { message: 'Build the app first with npm run build.' })
+  }
+  response.writeHead(200, { 'Content-Type': 'text/html' })
+  createReadStream(target).pipe(response)
+}
+
+createServer(async (request, response) => {
+  try {
+    const sessionId = cookies(request).solar_monitor_session
+    const session = sessions.get(sessionId)
+    const url = new URL(request.url || '/', 'http://localhost')
+    const pathname = url.pathname
+
+    if (request.method === 'GET' && pathname === '/api/session') {
+      return json(response, 200, {
+        authenticated: Boolean(session),
+        stationId: session?.stationId,
+      })
+    }
+
+    if (request.method === 'POST' && pathname === '/api/session/login') {
+      const { email, password, stationId } = await requestBody(request)
+      if (!email || !password || !stationId) {
+        return json(response, 400, { message: 'Email, password, and station ID are required.' })
+      }
+      const id = randomUUID()
+      const nextSession = { email, password, stationId: String(stationId), portalCookies: new Map() }
+      await login(nextSession)
+      sessions.set(id, nextSession)
+      saveSessions()
+      setCookie(response, 'solar_monitor_session', id, SESSION_MAX_AGE)
+      return json(response, 200, { authenticated: true, stationId: nextSession.stationId })
+    }
+
+    if (request.method === 'POST' && pathname === '/api/session/logout') {
+      if (sessionId) {
+        sessions.delete(sessionId)
+        saveSessions()
+      }
+      setCookie(response, 'solar_monitor_session', '', 0)
+      return json(response, 200, { ok: true })
+    }
+
+    if (pathname.startsWith('/api/session/')) {
+      if (!session) return json(response, 401, { message: 'Please sign in.' })
+
+      if (request.method === 'GET' && pathname === '/api/session/keepalive') {
+        return json(response, 200, { data: await keepalive(session) })
+      }
+
+      if (request.method === 'GET' && pathname === '/api/session/live') {
+        return json(response, 200, { data: await live(session) })
+      }
+
+      if (request.method === 'GET' && pathname === '/api/session/chart') {
+        const period = url.searchParams.get('period') || 'day'
+        const date = url.searchParams.get('date')
+        const tzOffset = url.searchParams.get('tzOffset')
+        return json(response, 200, { data: await chart(session, period, date, tzOffset) })
+      }
+
+      if (request.method === 'GET' && pathname === '/api/session/weather') {
+        const location = url.searchParams.get('location')
+        const timezone = url.searchParams.get('timezone') || 'Asia/Colombo'
+        if (!location) return json(response, 400, { message: 'Location is required.' })
+        return json(response, 200, { data: await weather(session, location, timezone) })
+      }
+
+      if (request.method === 'GET' && pathname === '/api/session/devices') {
+        return json(response, 200, { data: await devices(session) })
+      }
+
+      if (request.method === 'GET' && pathname === '/api/session/device/info') {
+        const deviceId = url.searchParams.get('deviceId')
+        const deviceSn = url.searchParams.get('deviceSn') || ''
+        if (!deviceId) return json(response, 400, { message: 'deviceId is required.' })
+        return json(response, 200, { data: await deviceInfo(session, deviceId, deviceSn) })
+      }
+
+      if (request.method === 'GET' && pathname === '/api/session/device/history') {
+        const deviceSn = url.searchParams.get('deviceSn')
+        if (!deviceSn) return json(response, 400, { message: 'deviceSn is required.' })
+        return json(response, 200, {
+          data: await deviceHistory(session, {
+            deviceSn,
+            deviceType: url.searchParams.get('deviceType') || '2',
+            period: url.searchParams.get('period') || 'day',
+            date: url.searchParams.get('date'),
+            iecPath: url.searchParams.get('iecPath') || '',
+            tzOffset: url.searchParams.get('tzOffset'),
+          }),
+        })
+      }
+    }
+
+    if (pathname.startsWith('/api/ml/')) {
+      if (!session) return json(response, 401, { message: 'Please sign in.' })
+      const mlBase = process.env.ML_SERVICE_URL || 'http://127.0.0.1:8789'
+      const targetUrl = `${mlBase}${pathname.replace(/^\/api\/ml/, '')}${url.search}`
+      const init = { method: request.method, headers: { 'Content-Type': 'application/json' } }
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        init.body = JSON.stringify(await requestBody(request))
+      }
+      const mlRes = await fetch(targetUrl, init).catch(() => null)
+      if (!mlRes) return json(response, 503, { message: 'Solar ML service is not running on port 8789.' })
+      const mlData = await mlRes.json().catch(() => null)
+      return json(response, mlRes.status, mlData || {})
+    }
+
+    if (pathname === '/webhook/whatsapp') {
+      if (request.method === 'GET') {
+        const mode = url.searchParams.get('hub.mode')
+        const token = url.searchParams.get('hub.verify_token')
+        const challenge = url.searchParams.get('hub.challenge') || ''
+        if (mode === 'subscribe' && token === WHATSAPP_VERIFY_TOKEN) {
+          response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+          response.end(challenge)
+          return
+        }
+        return json(response, 403, { message: 'WhatsApp webhook verification failed.' })
+      }
+      if (request.method === 'POST') {
+        const body = await requestBody(request).catch(() => ({}))
+        const msg = body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]
+        const from = msg?.from
+        const text = String(msg?.text?.body || '').trim().toLowerCase()
+        if (from && /report|status|health|solar/.test(text)) {
+          const activeSession = sessions.values().next().value
+          const reportText = await buildWhatsAppReport(activeSession)
+          await sendWhatsAppText(from, reportText).catch(() => null)
+        }
+        return json(response, 200, { ok: true })
+      }
+    }
+
+    if (pathname === '/api/whatsapp/report' && request.method === 'GET') {
+      const activeSession = session || sessions.values().next().value
+      const text = await buildWhatsAppReport(activeSession)
+      return json(response, 200, {
+        callbackPath: '/webhook/whatsapp',
+        verifyToken: WHATSAPP_VERIFY_TOKEN,
+        schedule: ['12:00', '17:00', '20:00'],
+        configured: Boolean(WHATSAPP_ACCESS_TOKEN && WHATSAPP_PHONE_NUMBER_ID && WHATSAPP_TO),
+        report: text,
+      })
+    }
+
+    if ((pathname === '/api/whatsapp/send-test' || pathname === '/api/whatsapp/send') && request.method === 'POST') {
+      const body = await requestBody(request).catch(() => ({}))
+      const activeSession = session || sessions.values().next().value
+      const text = await buildWhatsAppReport(activeSession)
+      const recipient = (body?.to || WHATSAPP_TO).replace(/[^\d]/g, '')
+      const result = await sendWhatsAppText(recipient, text)
+      return json(response, 200, { ok: true, result, report: text })
+    }
+
+    serveFile(request, response)
+  } catch (error) {
+    json(response, error instanceof PortalError ? error.status : 502, {
+      message: error instanceof Error ? error.message : 'Portal request failed.',
+      raw: error instanceof PortalError ? error.raw : null,
+    })
+  }
+})
+  .listen(port, '127.0.0.1', () => {
+    console.log(`Solar Monitor is running at http://localhost:${port}`)
+  })
+
+async function buildWhatsAppReport(activeSession) {
+  const [liveRes, dayChartRes, monthChartRes, devRes] = await Promise.all([
+    activeSession ? live(activeSession).catch(() => null) : Promise.resolve(null),
+    activeSession ? chart(activeSession, 'day', defaultDateForPeriod('day'), 330).catch(() => null) : Promise.resolve(null),
+    activeSession ? chart(activeSession, 'month', defaultDateForPeriod('month'), 330).catch(() => null) : Promise.resolve(null),
+    activeSession ? devices(activeSession).catch(() => null) : Promise.resolve(null),
+  ])
+
+  const d = liveRes?.data || {}
+  const curve = dayChartRes?.data?.curve || []
+  const peakPvKw = curve.length
+    ? Math.max(...curve.map((pt) => Number(pt.power || 0))).toFixed(2)
+    : '—'
+  const socValues = curve.map((pt) => Number(pt.soc)).filter(Number.isFinite)
+  const minSoc = socValues.length ? Math.min(...socValues) : null
+  const maxSoc = socValues.length ? Math.max(...socValues) : null
+
+  const dayNum = new Date().getDate()
+  const monthCurve = Array.isArray(monthChartRes?.data?.curve) ? monthChartRes.data.curve : []
+  const todayEnergy = monthCurve.find((e) => Number(e.date) === dayNum) || null
+  // Portal swaps batteryCharge / batteryDischarge
+  const trueChgKwh = todayEnergy ? Number(todayEnergy.batteryDischarge ?? 0) : null
+  const trueDisKwh = todayEnergy ? Number(todayEnergy.batteryCharge ?? 0) : null
+
+  const devList = Array.isArray(devRes?.data) ? devRes.data : []
+  let activeMode = 'General Mode'
+  if (activeSession && devList[0]?.id) {
+    const dInfo = await deviceInfo(activeSession, String(devList[0].id), devList[0].deviceSn || '').catch(() => null)
+    const rawMode = dInfo?.data?.hybirdWorkModeStr || dInfo?.data?.hybirdWorkMode
+    if (rawMode) activeMode = String(rawMode).replace(/\u00a0/g, ' ').trim()
+  }
+
+  const health = d.allInverterOffline ? 'OFFLINE' : 'NORMAL (ONLINE)'
+  const colomboTime = new Date().toLocaleString('en-GB', { timeZone: 'Asia/Colombo', hour12: false })
+
+  const lines = [
+    `*Solar Monitor — Health & Day Report*`,
+    `Time: ${colomboTime} (Asia/Colombo)`,
+    `Station: ${d.name || activeSession?.stationId || '1969676104058744834'}`,
+    `Health: *${health}* | Mode: *${activeMode}*`,
+    ``,
+    `*Live Power:*`,
+    `• PV: ${d.pac ?? 0} ${d.pacUnit || 'W'} | Load: ${d.pLoad ?? 0} ${d.pLoadUnit || 'W'}`,
+    `• Battery: ${d.soc ?? '—'}% (${d.batteryP ?? 0} ${d.batteryPUnit || 'W'})`,
+    `• Grid: ${d.pmeterTotal ?? 0} ${d.pmeterTotalUnit || 'W'}`,
+    ``,
+    `*Today's History:*`,
+    `• E-today: ${d.eDay ?? '—'} ${d.eDayUnit || 'kWh'} | Peak PV: ${peakPvKw} kW`,
+    minSoc !== null ? `• Battery SOC Range: ${minSoc}% – ${maxSoc}%` : null,
+    trueChgKwh !== null
+      ? `• Battery Chg / Dis: ${trueChgKwh} / ${trueDisKwh} kWh`
+      : null,
+    todayEnergy
+      ? `• Load: ${todayEnergy.load ?? 0} kWh | Grid Buy/Sell: ${todayEnergy.eBuy ?? 0} / ${todayEnergy.eSell ?? 0} kWh`
+      : null,
+    `• Month: ${d.eMonth ?? '—'} ${d.eMonthUnit || 'kWh'} | Total: ${d.eTotal ?? '—'} ${d.eTotalUnit || 'kWh'}`,
+  ].filter((line) => line !== null)
+
+  return lines.join('\n')
+}
+
+async function sendWhatsAppText(to, bodyText) {
+  if (!WHATSAPP_ACCESS_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !to) {
+    throw new Error('Set WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, and WHATSAPP_TO env vars to send WhatsApp messages.')
+  }
+  const res = await fetch(`https://graph.facebook.com/v21.0/${WHATSAPP_PHONE_NUMBER_ID}/messages`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${WHATSAPP_ACCESS_TOKEN}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to,
+      type: 'text',
+      text: { body: bodyText },
+    }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data?.error?.message || `WhatsApp API error (${res.status})`)
+  return data
+}
+
+// Background keepalive every 55s (matching Sunways portal's 60s heartbeat)
+setInterval(async () => {
+  for (const session of sessions.values()) {
+    try {
+      await keepalive(session)
+    } catch {
+      // ignore transient keepalive errors; next API call will handle auth
+    }
+  }
+}, 55_000)
+
+// Scheduled WhatsApp reports at 12:00 PM, 5:00 PM, and 8:00 PM (Asia/Colombo)
+setInterval(async () => {
+  if (!WHATSAPP_ACCESS_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_TO) return
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Colombo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date())
+  const get = (t) => parts.find((p) => p.type === t)?.value || ''
+  const hhmm = `${get('hour')}:${get('minute')}`
+  const slotKey = `${get('year')}-${get('month')}-${get('day')} ${hhmm}`
+  if (!REPORT_HOURS_SLOTS.has(hhmm) || slotKey === lastReportSlotSent) return
+  lastReportSlotSent = slotKey
+  try {
+    const activeSession = sessions.values().next().value
+    const report = await buildWhatsAppReport(activeSession)
+    await sendWhatsAppText(WHATSAPP_TO, report)
+    console.log(`[whatsapp] Sent scheduled ${hhmm} report to ${WHATSAPP_TO}`)
+  } catch (err) {
+    console.error('[whatsapp scheduled error]', err.message)
+  }
+}, 30_000)
