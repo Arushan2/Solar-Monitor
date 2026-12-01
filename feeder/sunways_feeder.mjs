@@ -4,6 +4,15 @@ import { join } from 'node:path'
 
 const PORTAL = 'https://www.sunways-portal.com'
 const SESSION_FILE = join(process.cwd(), '.solar-monitor-sessions.json')
+if (!process.env.VERCEL) {
+  const envFile = join(process.cwd(), '.env')
+  if (existsSync(envFile)) {
+    for (const line of readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/)
+      if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '')
+    }
+  }
+}
 const ML_INGEST_URL = process.env.ML_INGEST_URL || 'http://127.0.0.1:8789/ingest'
 const ML_BACKFILL_URL = process.env.ML_BACKFILL_URL || 'http://127.0.0.1:8789/backfill'
 const WEATHERAPI_KEY = process.env.WEATHERAPI_KEY || '93d08a2111f84f43ac1172333260112'

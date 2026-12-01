@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,7 @@ from intelligence import (
 )
 
 app = FastAPI(title="Sunways Solar ML & Intelligence", version="1.1.0")
-DATA_DIR = Path(__file__).resolve().parent / "data"
+DATA_DIR = Path("/tmp/solar-ml-data") if os.environ.get("VERCEL") else Path(__file__).resolve().parent / "data"
 ml_state = MLState.load(DATA_DIR)
 latest_report: dict[str, Any] = {
     "status": "WAITING_FOR_DATA",

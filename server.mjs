@@ -4,6 +4,15 @@ import { createServer } from 'node:http'
 import { extname, join, normalize } from 'node:path'
 
 const IS_VERCEL = Boolean(process.env.VERCEL)
+if (!IS_VERCEL) {
+  const envFile = join(process.cwd(), '.env')
+  if (existsSync(envFile)) {
+    for (const line of readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/)
+      if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, '')
+    }
+  }
+}
 const portal = 'https://www.sunways-portal.com'
 const SESSION_FILE = join(process.cwd(), '.solar-monitor-sessions.json')
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30 // 30 days
