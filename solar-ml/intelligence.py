@@ -200,13 +200,28 @@ def evaluate_mode_behavior(
     }
 
 
+def _parse_ts_seconds(raw_ts: Any) -> float | None:
+    if raw_ts is None:
+        return None
+    s = str(raw_ts).strip()
+    if s.isdigit() and len(s) in (10, 13):
+        return int(s) / (1000.0 if len(s) == 13 else 1.0)
+    try:
+        iso = s.replace(" ", "T")
+        if len(iso) == 16:
+            iso += ":00"
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
 def calculate_and_verify_soc(
     reported_soc_pct: float,
     daily_energy: dict[str, Any],
     day_curve: list[dict[str, Any]] | None = None,
     is_offgrid: bool = False,
 ) -> dict[str, Any]:
-    """Verify BMS-reported SOC against 16 kWh energy balance and 10-min curve integration."""
+    """Verify BMS-reported SOC against 16 kWh energy balance and variable-dt curve integration."""
     dod_floor = OFFGRID_MIN_SOC if is_offgrid else ONGRID_MIN_SOC
 
     if "trueChargingKwh" in daily_energy and "trueDischargingKwh" in daily_energy:
@@ -222,15 +237,30 @@ def calculate_and_verify_soc(
     curve_points = [pt for pt in (day_curve or []) if pt.get("soc") is not None]
     if len(curve_points) >= 2:
         soc0 = float(curve_points[0]["soc"])
-        dt_h = 10.0 / 60.0
+        # Quiescent inverter + BMS standby draw (~35 W)
+        standby_kw = 0.035
 
         def integrate(positive_is_charge: bool) -> float:
             soc = soc0
+            prev_ts = _parse_ts_seconds(curve_points[0].get("dateStamp") or curve_points[0].get("date"))
             for pt in curve_points[1:]:
+                cur_ts = _parse_ts_seconds(pt.get("dateStamp") or pt.get("date"))
+                if prev_ts is not None and cur_ts is not None and cur_ts > prev_ts:
+                    dt_h = max(1.0 / 60.0, min(0.5, (cur_ts - prev_ts) / 3600.0))
+                else:
+                    dt_h = 10.0 / 60.0
+                prev_ts = cur_ts
+
                 p_kw = float(pt.get("batteryKw") if pt.get("batteryKw") is not None else pt.get("battery") or 0.0)
                 if not positive_is_charge:
                     p_kw = -p_kw
-                delta_kwh = p_kw * dt_h * ETA_ONE_WAY if p_kw >= 0 else (p_kw * dt_h) / ETA_ONE_WAY
+                # Trapezoidal / net power with standby adjustment when active
+                if p_kw > 0.02:
+                    delta_kwh = (p_kw * ETA_ONE_WAY - standby_kw * 0.5) * dt_h
+                elif p_kw < -0.02:
+                    delta_kwh = ((p_kw / ETA_ONE_WAY) - standby_kw) * dt_h
+                else:
+                    delta_kwh = -standby_kw * 0.5 * dt_h
                 soc = max(dod_floor, min(100.0, soc + (delta_kwh / BATTERY_CAPACITY_KWH) * 100.0))
             return soc
 
@@ -248,9 +278,9 @@ def calculate_and_verify_soc(
     error_pct = round(reported_soc - calculated_soc, 1)
     abs_err = abs(error_pct)
 
-    if abs_err <= 5.0:
+    if abs_err <= 3.5:
         soc_status = "VALID"
-    elif abs_err <= 10.0:
+    elif abs_err <= 8.0:
         soc_status = "DRIFT_WARNING"
     else:
         soc_status = "MISMATCH"

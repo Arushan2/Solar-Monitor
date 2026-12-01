@@ -548,14 +548,36 @@ function App() {
       .catch(() => setState('disconnected'))
   }, [])
 
+  const syncMl7Days = useCallback(async (days = 7) => {
+    setMlMessage(`Syncing & training last ${days} days…`)
+    try {
+      const res = await fetch('/api/ml-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.message || 'ML sync failed')
+      if (data.status) setMlStatus(data.status)
+      setMlMessage(`Trained with ${data.backfill?.total_samples ?? data.status?.sample_count ?? 0} samples (7d).`)
+    } catch (err) {
+      setMlMessage(err.message)
+    }
+  }, [])
+
   const loadMlStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/ml/status')
-      if (res.ok) setMlStatus(await res.json())
+      if (!res.ok) return
+      const data = await res.json()
+      setMlStatus(data)
+      if (data.status === 'WAITING_FOR_DATA' || (data.sample_count || 0) < 10) {
+        syncMl7Days(7)
+      }
     } catch {
       // ML service optional if not started
     }
-  }, [])
+  }, [syncMl7Days])
 
   const sendWhatsAppReport = useCallback(async () => {
     setWaSending(true)
@@ -979,6 +1001,13 @@ function App() {
                 </p>
               </div>
               <div className="chart-controls">
+                <button
+                  type="button"
+                  className="quiet small-btn"
+                  onClick={() => syncMl7Days(7)}
+                >
+                  📚 Train 7 Days
+                </button>
                 <button
                   type="button"
                   className="quiet small-btn"

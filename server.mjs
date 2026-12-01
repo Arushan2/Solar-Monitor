@@ -393,13 +393,34 @@ async function portalApi(session, path, options = {}) {
   return { status: response.status, data: raw?.data ?? raw?.result ?? raw, raw }
 }
 
+function colomboDateParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Colombo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(date)
+  const get = (t) => parts.find((p) => p.type === t)?.value || ''
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: get('hour'),
+    minute: get('minute'),
+    dateStr: `${get('year')}-${get('month')}-${get('day')}`,
+    monthStr: `${get('year')}-${get('month')}`,
+  }
+}
+
 function defaultDateForPeriod(period) {
-  const now = new Date()
-  const pad = (value) => String(value).padStart(2, '0')
-  if (period === 'month') return `${now.getFullYear()}-${pad(now.getMonth() + 1)}`
-  if (period === 'year') return String(now.getFullYear())
+  const p = colomboDateParts()
+  if (period === 'month') return p.monthStr
+  if (period === 'year') return p.year
   if (period === 'total') return ''
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  return p.dateStr
 }
 
 async function live(session) {
@@ -727,19 +748,37 @@ async function handler(request, response) {
       }
     }
 
+    if (pathname === '/api/cron/ml-train' && request.method === 'GET') {
+      if (process.env.CRON_SECRET && request.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
+        return json(response, 401, { message: 'Unauthorized cron request.' })
+      }
+      const activeSession = await resolveActiveSession(session)
+      if (!activeSession) return json(response, 401, { message: 'No active Sunways session.' })
+      const result = await syncAndTrainMl(activeSession, request, 2)
+      return json(response, 200, { ok: true, ...result })
+    }
+
+    if (pathname === '/api/ml-sync' && request.method === 'POST') {
+      if (!session) return json(response, 401, { message: 'Please sign in.' })
+      const body = await requestBody(request).catch(() => ({}))
+      const days = Math.max(1, Math.min(14, Number(body?.days || 7)))
+      const result = await syncAndTrainMl(session, request, days)
+      return json(response, 200, { ok: true, ...result })
+    }
+
     if (pathname === '/api/cron/whatsapp' && request.method === 'GET') {
       if (process.env.CRON_SECRET && request.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
         return json(response, 401, { message: 'Unauthorized cron request.' })
       }
       const activeSession = await resolveActiveSession(session)
-      const text = await buildWhatsAppReport(activeSession)
+      const text = await buildWhatsAppReport(activeSession, request)
       const result = await sendWhatsAppText(WHATSAPP_TO, text)
       return json(response, 200, { ok: true, result })
     }
 
     if (pathname === '/api/whatsapp/report' && request.method === 'GET') {
       const activeSession = await resolveActiveSession(session)
-      const text = await buildWhatsAppReport(activeSession)
+      const text = await buildWhatsAppReport(activeSession, request)
       return json(response, 200, {
         callbackPath: '/webhook/whatsapp',
         verifyToken: WHATSAPP_VERIFY_TOKEN,
@@ -752,7 +791,7 @@ async function handler(request, response) {
     if ((pathname === '/api/whatsapp/send-test' || pathname === '/api/whatsapp/send') && request.method === 'POST') {
       const body = await requestBody(request).catch(() => ({}))
       const activeSession = await resolveActiveSession(session)
-      const text = await buildWhatsAppReport(activeSession)
+      const text = await buildWhatsAppReport(activeSession, request)
       const recipient = (body?.to || WHATSAPP_TO).replace(/[^\d]/g, '')
       const result = await sendWhatsAppText(recipient, text)
       return json(response, 200, { ok: true, result, report: text })
@@ -775,13 +814,156 @@ if (!IS_VERCEL) {
   })
 }
 
-async function buildWhatsAppReport(activeSession) {
-  const [liveRes, dayChartRes, monthChartRes, devRes] = await Promise.all([
+function resolveMlBase(request) {
+  if (process.env.ML_SERVICE_URL) return process.env.ML_SERVICE_URL.replace(/\/$/, '')
+  if (IS_VERCEL) {
+    const host = request?.headers?.host || process.env.VERCEL_URL
+    if (host) return `https://${host}/api/ml`
+  }
+  return 'http://127.0.0.1:8789'
+}
+
+async function fetchWeatherApi() {
+  const key = process.env.WEATHERAPI_KEY || ''
+  if (!key) return null
+  const q = process.env.WEATHERAPI_LOCATION || 'Manipay,Jaffna,Sri Lanka'
+  try {
+    const res = await fetch(
+      `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({
+        key,
+        q,
+        days: '1',
+        aqi: 'no',
+        alerts: 'no',
+      })}`,
+    )
+    if (!res.ok) return null
+    const jsonData = await res.json()
+    const cur = jsonData?.current || {}
+    return {
+      location: jsonData?.location?.name
+        ? `${jsonData.location.name}, ${jsonData.location.region || jsonData.location.country || ''}`.trim()
+        : q,
+      condition: cur?.condition?.text || '',
+      tempC: Number(cur?.temp_c ?? 0),
+      humidity: Number(cur?.humidity ?? 0),
+      cloudPct: Number(cur?.cloud ?? 0),
+      precipMm: Number(cur?.precip_mm ?? 0),
+      uv: Number(cur?.uv ?? 0),
+      isDay: Boolean(cur?.is_day),
+    }
+  } catch {
+    return null
+  }
+}
+
+async function syncAndTrainMl(activeSession, request, days = 7) {
+  const mlBase = resolveMlBase(request)
+  const points = []
+  for (let offset = days - 1; offset >= 0; offset -= 1) {
+    const d = new Date(Date.now() - offset * 86_400_000)
+    const { dateStr } = colomboDateParts(d)
+    const dayRes = await chart(activeSession, 'day', dateStr, 330).catch(() => null)
+    for (const pt of dayRes?.data?.curve || []) {
+      const ts = pt.dateStamp || pt.date
+      if (!ts) continue
+      points.push({
+        dateStamp: ts,
+        powerKw: Number(pt.power ?? 0),
+        loadPowerKw: Number(pt.loadPower ?? 0),
+        batteryKw: Number(pt.battery ?? 0),
+        pMeterKw: Number(pt.pMeter ?? 0),
+        soc: pt.soc !== undefined && pt.soc !== null ? Number(pt.soc) : null,
+      })
+    }
+  }
+
+  const backfillRes = await fetch(`${mlBase}/backfill`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timezone: 'Asia/Colombo', points, autoTrain: true }),
+  }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+
+  // Also ingest current live snapshot
+  const [liveRes, dayRes, monthRes, devRes, wx] = await Promise.all([
+    live(activeSession).catch(() => null),
+    chart(activeSession, 'day', defaultDateForPeriod('day'), 330).catch(() => null),
+    chart(activeSession, 'month', defaultDateForPeriod('month'), 330).catch(() => null),
+    devices(activeSession).catch(() => null),
+    fetchWeatherApi(),
+  ])
+  const d = liveRes?.data || {}
+  const devList = Array.isArray(devRes?.data) ? devRes.data : []
+  let activeMode = 'General Mode'
+  let model = 'STH-5KTL-LS-P'
+  if (devList[0]?.id) {
+    model = devList[0].modeltype || model
+    const dInfo = await deviceInfo(activeSession, String(devList[0].id), devList[0].deviceSn || '').catch(() => null)
+    const rawMode = dInfo?.data?.hybirdWorkModeStr || dInfo?.data?.hybirdWorkMode
+    if (rawMode) activeMode = String(rawMode).replace(/\u00a0/g, ' ').trim()
+  }
+  const dayNum = Number(colomboDateParts().day)
+  const monthCurve = Array.isArray(monthRes?.data?.curve) ? monthRes.data.curve : []
+  const todayEnergy = monthCurve.find((e) => Number(e.date) === dayNum) || {}
+
+  const ingestPayload = {
+    timestamp: new Date().toISOString(),
+    stationId: activeSession.stationId,
+    stationName: d.name || '',
+    timezone: 'Asia/Colombo',
+    live: {
+      pacW: Number(d.pac ?? 0),
+      pLoadW: Number(d.pLoad ?? 0),
+      batteryPW: Number(d.batteryP ?? 0),
+      pmeterTotalW: Number(d.pmeterTotal ?? 0),
+      totalBackupPowerW: Number(d.totalBackupPower ?? 0),
+      soc: Number(d.soc ?? 0),
+      eDayKwh: Number(d.eDay ?? 0),
+      eTotalKwh: Number(d.eTotal ?? 0),
+      allInverterOffline: Boolean(d.allInverterOffline),
+      runType: Number(d.runType ?? 0),
+    },
+    device: { model, hybirdWorkMode: activeMode },
+    dailyEnergy: {
+      eTotalKwh: Number(todayEnergy.eTotal ?? 0),
+      eSellKwh: Number(todayEnergy.eSell ?? 0),
+      eBuyKwh: Number(todayEnergy.eBuy ?? 0),
+      loadKwh: Number(todayEnergy.load ?? 0),
+      trueChargingKwh: Number(todayEnergy.batteryDischarge ?? 0),
+      trueDischargingKwh: Number(todayEnergy.batteryCharge ?? 0),
+    },
+    weather: wx,
+    dayCurve: (dayRes?.data?.curve || []).map((pt) => ({
+      dateStamp: pt.dateStamp || pt.date,
+      batteryKw: Number(pt.battery ?? 0),
+      soc: pt.soc !== undefined && pt.soc !== null ? Number(pt.soc) : null,
+    })),
+  }
+
+  const ingestRes = await fetch(`${mlBase}/ingest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(ingestPayload),
+  }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+
+  return { backfill: backfillRes, status: ingestRes }
+}
+
+async function buildWhatsAppReport(activeSession, request = null) {
+  const mlBase = resolveMlBase(request)
+  const [liveRes, dayChartRes, monthChartRes, devRes, mlInitial] = await Promise.all([
     activeSession ? live(activeSession).catch(() => null) : Promise.resolve(null),
     activeSession ? chart(activeSession, 'day', defaultDateForPeriod('day'), 330).catch(() => null) : Promise.resolve(null),
     activeSession ? chart(activeSession, 'month', defaultDateForPeriod('month'), 330).catch(() => null) : Promise.resolve(null),
     activeSession ? devices(activeSession).catch(() => null) : Promise.resolve(null),
+    fetch(`${mlBase}/status`, { signal: AbortSignal.timeout(2500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ])
+
+  let mlRes = mlInitial
+  if (mlRes && (mlRes.status === 'WAITING_FOR_DATA' || (mlRes.sample_count || 0) < 10) && activeSession) {
+    const synced = await syncAndTrainMl(activeSession, request, 7).catch(() => null)
+    if (synced?.status) mlRes = synced.status
+  }
 
   const d = liveRes?.data || {}
   const curve = dayChartRes?.data?.curve || []
@@ -792,45 +974,71 @@ async function buildWhatsAppReport(activeSession) {
   const minSoc = socValues.length ? Math.min(...socValues) : null
   const maxSoc = socValues.length ? Math.max(...socValues) : null
 
-  const dayNum = new Date().getDate()
+  const slParts = colomboDateParts()
+  const dayNum = Number(slParts.day)
   const monthCurve = Array.isArray(monthChartRes?.data?.curve) ? monthChartRes.data.curve : []
   const todayEnergy = monthCurve.find((e) => Number(e.date) === dayNum) || null
   // Portal swaps batteryCharge / batteryDischarge
   const trueChgKwh = todayEnergy ? Number(todayEnergy.batteryDischarge ?? 0) : null
   const trueDisKwh = todayEnergy ? Number(todayEnergy.batteryCharge ?? 0) : null
 
+  const monthTotals = monthCurve.reduce(
+    (acc, e) => ({
+      pv: acc.pv + Number(e.eTotal ?? 0),
+      load: acc.load + Number(e.load ?? 0),
+      buy: acc.buy + Number(e.eBuy ?? 0),
+      sell: acc.sell + Number(e.eSell ?? 0),
+      chg: acc.chg + Number(e.batteryDischarge ?? 0),
+      dis: acc.dis + Number(e.batteryCharge ?? 0),
+    }),
+    { pv: 0, load: 0, buy: 0, sell: 0, chg: 0, dis: 0 },
+  )
+
   const devList = Array.isArray(devRes?.data) ? devRes.data : []
-  let activeMode = 'General Mode'
-  if (activeSession && devList[0]?.id) {
+  let activeMode = mlRes?.active_mode || 'General Mode'
+  if (!mlRes?.active_mode && activeSession && devList[0]?.id) {
     const dInfo = await deviceInfo(activeSession, String(devList[0].id), devList[0].deviceSn || '').catch(() => null)
     const rawMode = dInfo?.data?.hybirdWorkModeStr || dInfo?.data?.hybirdWorkMode
     if (rawMode) activeMode = String(rawMode).replace(/\u00a0/g, ' ').trim()
   }
 
-  const health = d.allInverterOffline ? 'OFFLINE' : 'NORMAL (ONLINE)'
-  const colomboTime = new Date().toLocaleString('en-GB', { timeZone: 'Asia/Colombo', hour12: false })
+  const health = mlRes?.status && mlRes.status !== 'WAITING_FOR_DATA'
+    ? `${mlRes.status} (${d.allInverterOffline ? 'OFFLINE' : 'ONLINE'})`
+    : (d.allInverterOffline ? 'OFFLINE' : 'NORMAL (ONLINE)')
+  const colomboTime = `${slParts.dateStr} ${slParts.hour}:${slParts.minute}`
+  const socV = mlRes?.soc_verification
+  const wx = mlRes?.weather_pv_check
+  const insights = mlRes?.insights
 
   const lines = [
-    `*Solar Monitor — Health & Day Report*`,
-    `Time: ${colomboTime} (Asia/Colombo)`,
+    `*Solar Monitor — Health & Full Report*`,
+    `Time: ${colomboTime} (SL Time)`,
     `Station: ${d.name || activeSession?.stationId || '1969676104058744834'}`,
     `Health: *${health}* | Mode: *${activeMode}*`,
     ``,
-    `*Live Power:*`,
+    `*Live Data:*`,
     `• PV: ${d.pac ?? 0} ${d.pacUnit || 'W'} | Load: ${d.pLoad ?? 0} ${d.pLoadUnit || 'W'}`,
     `• Battery: ${d.soc ?? '—'}% (${d.batteryP ?? 0} ${d.batteryPUnit || 'W'})`,
-    `• Grid: ${d.pmeterTotal ?? 0} ${d.pmeterTotalUnit || 'W'}`,
+    `• Grid: ${d.pmeterTotal ?? 0} ${d.pmeterTotalUnit || 'W'} | Backup: ${d.totalBackupPower ?? 0} ${d.totalBackupPowerUnit || 'W'}`,
     ``,
-    `*Today's History:*`,
-    `• E-today: ${d.eDay ?? '—'} ${d.eDayUnit || 'kWh'} | Peak PV: ${peakPvKw} kW`,
-    minSoc !== null ? `• Battery SOC Range: ${minSoc}% – ${maxSoc}%` : null,
-    trueChgKwh !== null
-      ? `• Battery Chg / Dis: ${trueChgKwh} / ${trueDisKwh} kWh`
-      : null,
-    todayEnergy
-      ? `• Load: ${todayEnergy.load ?? 0} kWh | Grid Buy/Sell: ${todayEnergy.eBuy ?? 0} / ${todayEnergy.eSell ?? 0} kWh`
-      : null,
-    `• Month: ${d.eMonth ?? '—'} ${d.eMonthUnit || 'kWh'} | Total: ${d.eTotal ?? '—'} ${d.eTotalUnit || 'kWh'}`,
+    `*Today (${slParts.dateStr}):*`,
+    `• E-today: ${d.eDay ?? '—'} ${d.eDayUnit || 'kWh'} (${d.currencySymbol || 'රු.'} ${d.earningsDay ?? '—'})`,
+    `• Peak PV: ${peakPvKw} kW${minSoc !== null ? ` | SOC Range: ${minSoc}%–${maxSoc}%` : ''}`,
+    trueChgKwh !== null ? `• Battery Chg / Dis: ${trueChgKwh} / ${trueDisKwh} kWh` : null,
+    todayEnergy ? `• Load: ${todayEnergy.load ?? 0} kWh | Grid Buy/Sell: ${todayEnergy.eBuy ?? 0} / ${todayEnergy.eSell ?? 0} kWh` : null,
+    ``,
+    `*This Month (${slParts.monthStr}) & Lifetime:*`,
+    `• E-month: ${d.eMonth ?? monthTotals.pv.toFixed(1)} ${d.eMonthUnit || 'kWh'} (${d.currencySymbol || 'රු.'} ${d.earningsMonth ?? '—'})`,
+    `• Month Load: ${monthTotals.load.toFixed(1)} kWh | Buy/Sell: ${monthTotals.buy.toFixed(1)} / ${monthTotals.sell.toFixed(1)} kWh`,
+    `• Month Batt Chg/Dis: ${monthTotals.chg.toFixed(1)} / ${monthTotals.dis.toFixed(1)} kWh`,
+    `• E-total: ${d.eTotal ?? '—'} ${d.eTotalUnit || 'kWh'} (${d.currencySymbol || 'රු.'} ${d.earningsTotal ?? '—'})`,
+    mlRes && mlRes.status !== 'WAITING_FOR_DATA' ? `` : null,
+    mlRes && mlRes.status !== 'WAITING_FOR_DATA' ? `*ML & Intelligence:*` : null,
+    socV ? `• 16 kWh SOC Check: ${socV.reported_soc_pct}% vs ${socV.calculated_soc_pct}% (${socV.soc_status})` : null,
+    insights?.hours_to_dod != null ? `• Runtime to ${socV?.dod_floor_pct ?? 20}% DOD: ~${insights.hours_to_dod} hrs` : null,
+    insights?.self_sufficiency_pct != null ? `• Self-Sufficiency: ${insights.self_sufficiency_pct}%` : null,
+    wx ? `• Weather (${wx.location}): ${wx.condition}, ${wx.temp_c}°C, Cloud ${wx.cloud_pct}% (${wx.pv_health})` : null,
+    insights?.recommendations?.[0] ? `• Note: ${insights.recommendations[0]}` : null,
   ].filter((line) => line !== null)
 
   return lines.join('\n')
