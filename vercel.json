@@ -6,11 +6,5 @@
     { "source": "/api/(.*)", "destination": "/api/index.js" },
     { "source": "/webhook/(.*)", "destination": "/api/index.js" },
     { "source": "/(.*)", "destination": "/index.html" }
-  ],
-  "crons": [
-    { "path": "/api/cron/ml-train", "schedule": "30 18 * * *" },
-    { "path": "/api/cron/whatsapp", "schedule": "30 6 * * *" },
-    { "path": "/api/cron/whatsapp", "schedule": "30 11 * * *" },
-    { "path": "/api/cron/whatsapp", "schedule": "30 14 * * *" }
   ]
 }

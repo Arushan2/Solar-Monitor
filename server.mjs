@@ -739,13 +739,23 @@ async function handler(request, response) {
         const msg = body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]
         const from = msg?.from
         const text = String(msg?.text?.body || '').trim().toLowerCase()
-        if (from && /report|status|health|solar/.test(text)) {
-          const activeSession = await resolveActiveSession(session)
-          const reportText = await buildWhatsAppReport(activeSession)
-          await sendWhatsAppText(from, reportText).catch(() => null)
+        if (from && text) {
+          const activeSession = await resolveActiveSession(session).catch(() => null)
+          const replyText = await handleWhatsAppCommand(text, activeSession, request)
+          if (replyText) await sendWhatsAppText(from, replyText).catch(() => null)
         }
         return json(response, 200, { ok: true })
       }
+    }
+
+    if (pathname === '/api/cron/ml-watch' && request.method === 'GET') {
+      if (process.env.CRON_SECRET && request.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
+        return json(response, 401, { message: 'Unauthorized cron request.' })
+      }
+      const activeSession = await resolveActiveSession(session)
+      if (!activeSession) return json(response, 401, { message: 'No active Sunways session.' })
+      const result = await checkMlAndAlert(activeSession, request)
+      return json(response, 200, { ok: true, ...result })
     }
 
     if (pathname === '/api/cron/ml-train' && request.method === 'GET') {
@@ -857,34 +867,11 @@ async function fetchWeatherApi() {
   }
 }
 
-async function syncAndTrainMl(activeSession, request, days = 7) {
+let lastMlAlertKey = ''
+let lastMlAlertAt = 0
+
+async function ingestLiveToMl(activeSession, request) {
   const mlBase = resolveMlBase(request)
-  const points = []
-  for (let offset = days - 1; offset >= 0; offset -= 1) {
-    const d = new Date(Date.now() - offset * 86_400_000)
-    const { dateStr } = colomboDateParts(d)
-    const dayRes = await chart(activeSession, 'day', dateStr, 330).catch(() => null)
-    for (const pt of dayRes?.data?.curve || []) {
-      const ts = pt.dateStamp || pt.date
-      if (!ts) continue
-      points.push({
-        dateStamp: ts,
-        powerKw: Number(pt.power ?? 0),
-        loadPowerKw: Number(pt.loadPower ?? 0),
-        batteryKw: Number(pt.battery ?? 0),
-        pMeterKw: Number(pt.pMeter ?? 0),
-        soc: pt.soc !== undefined && pt.soc !== null ? Number(pt.soc) : null,
-      })
-    }
-  }
-
-  const backfillRes = await fetch(`${mlBase}/backfill`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ timezone: 'Asia/Colombo', points, autoTrain: true }),
-  }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
-
-  // Also ingest current live snapshot
   const [liveRes, dayRes, monthRes, devRes, wx] = await Promise.all([
     live(activeSession).catch(() => null),
     chart(activeSession, 'day', defaultDateForPeriod('day'), 330).catch(() => null),
@@ -940,12 +927,175 @@ async function syncAndTrainMl(activeSession, request, days = 7) {
     })),
   }
 
-  const ingestRes = await fetch(`${mlBase}/ingest`, {
+  return fetch(`${mlBase}/ingest`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(ingestPayload),
   }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+}
 
+async function checkMlAndAlert(activeSession, request) {
+  const mlBase = resolveMlBase(request)
+  let statusRes = await fetch(`${mlBase}/status`, { signal: AbortSignal.timeout(2500) })
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)
+
+  let mlReport = null
+  if (!statusRes || statusRes.status === 'WAITING_FOR_DATA' || (statusRes.sample_count || 0) < 10) {
+    const synced = await syncAndTrainMl(activeSession, request, 7).catch(() => null)
+    mlReport = synced?.status || null
+  } else {
+    mlReport = await ingestLiveToMl(activeSession, request)
+  }
+
+  if (!mlReport) return { status: 'ML_OFFLINE', alerted: false }
+  const isIssue = mlReport.status === 'WARNING' || mlReport.status === 'ALERT'
+  const warnings = mlReport.mode_check?.warnings || []
+  const alertKey = `${mlReport.status}|${warnings.join(';')}|${mlReport.soc_verification?.soc_status || ''}`
+  const now = Date.now()
+  let alerted = false
+
+  if (isIssue && (alertKey !== lastMlAlertKey || now - lastMlAlertAt > 30 * 60_000) && WHATSAPP_TO) {
+    const sl = colomboDateParts()
+    const lines = [
+      `*⚠️ Solar Monitor ML ${mlReport.status}*`,
+      `Time: ${sl.dateStr} ${sl.hour}:${sl.minute} (SL Time)`,
+      `Mode: *${mlReport.active_mode}* (${mlReport.mode_check?.compliant ? 'Compliant' : 'Non-Compliant'})`,
+      ...warnings.map((w) => `• ${w}`),
+      mlReport.soc_verification
+        ? `• 16 kWh SOC: ${mlReport.soc_verification.reported_soc_pct}% vs ${mlReport.soc_verification.calculated_soc_pct}% (${mlReport.soc_verification.soc_status})`
+        : null,
+      mlReport.weather_pv_check
+        ? `• Weather PV: ${mlReport.weather_pv_check.pv_health} (${mlReport.weather_pv_check.condition}, ${mlReport.weather_pv_check.cloud_pct}% cloud)`
+        : null,
+      mlReport.insights?.recommendations?.[0] ? `• Action: ${mlReport.insights.recommendations[0]}` : null,
+    ].filter(Boolean)
+    await sendWhatsAppText(WHATSAPP_TO, lines.join('\n')).catch(() => null)
+    lastMlAlertKey = alertKey
+    lastMlAlertAt = now
+    alerted = true
+  }
+
+  return {
+    status: mlReport.status,
+    alerted,
+    warnings,
+    soc_status: mlReport.soc_verification?.soc_status || null,
+    pv_health: mlReport.weather_pv_check?.pv_health || null,
+  }
+}
+
+async function handleWhatsAppCommand(text, activeSession, request) {
+  const sl = colomboDateParts()
+  if (/^(hi|hello|help|\?|menu|commands)$/.test(text)) {
+    return [
+      `*Solar Monitor — WhatsApp Commands*`,
+      `• *report* — Full Health, Live, Today & Month report`,
+      `• *weather* — Live Manipay weather, cloud, rain & PV check`,
+      `• *live* — Quick live PV, Load, Battery & Grid snapshot`,
+      `• *battery* — SOC %, 16 kWh check & runtime to DOD`,
+      `• *mode* — Active inverter mode, ML prediction & tips`,
+    ].join('\n')
+  }
+
+  if (/weather|wether|cloud|rain/.test(text)) {
+    const [wx, liveRes] = await Promise.all([
+      fetchWeatherApi(),
+      activeSession ? live(activeSession).catch(() => null) : Promise.resolve(null),
+    ])
+    const mlBase = resolveMlBase(request)
+    const mlRes = await fetch(`${mlBase}/status`, { signal: AbortSignal.timeout(2000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    const d = liveRes?.data || {}
+    if (!wx) return `WeatherAPI data unavailable right now. Live PV: ${d.pac ?? 0} ${d.pacUnit || 'W'}.`
+    return [
+      `*Manipay, Jaffna — Live Weather & PV*`,
+      `Time: ${sl.dateStr} ${sl.hour}:${sl.minute} (SL Time)`,
+      `• Condition: *${wx.condition}* (${wx.tempC}°C, ${wx.humidity}% RH)`,
+      `• Cloud: ${wx.cloudPct}% | Rain: ${wx.precipMm} mm | UV: ${wx.uv}`,
+      `• Live PV: ${d.pac ?? 0} ${d.pacUnit || 'W'}`,
+      mlRes?.weather_pv_check
+        ? `• PV Check: *${mlRes.weather_pv_check.pv_health}* (Exp ${mlRes.weather_pv_check.weather_expected_pv_w} W)`
+        : null,
+    ].filter(Boolean).join('\n')
+  }
+
+  if (/battery|soc|dod/.test(text)) {
+    const [liveRes, mlRes] = await Promise.all([
+      activeSession ? live(activeSession).catch(() => null) : Promise.resolve(null),
+      fetch(`${resolveMlBase(request)}/status`, { signal: AbortSignal.timeout(2000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ])
+    const d = liveRes?.data || {}
+    const socV = mlRes?.soc_verification
+    const ins = mlRes?.insights
+    return [
+      `*Battery Status (16 kWh Pylon-LV)*`,
+      `• Live SOC: *${d.soc ?? socV?.reported_soc_pct ?? '—'}%* | Power: ${d.batteryP ?? 0} ${d.batteryPUnit || 'W'}`,
+      socV ? `• 16 kWh Check: ${socV.reported_soc_pct}% vs ${socV.calculated_soc_pct}% (*${socV.soc_status}*)` : null,
+      socV ? `• Today Chg/Dis: ${socV.true_charging_kwh} / ${socV.true_discharging_kwh} kWh` : null,
+      ins?.hours_to_dod != null ? `• Runtime to ${socV?.dod_floor_pct ?? 20}% DOD: *~${ins.hours_to_dod} hrs* (${ins.usable_kwh_remaining} kWh usable)` : null,
+    ].filter(Boolean).join('\n')
+  }
+
+  if (/^(live|power|now)$/.test(text)) {
+    const liveRes = activeSession ? await live(activeSession).catch(() => null) : null
+    const d = liveRes?.data || {}
+    return [
+      `*Live Power (${sl.hour}:${sl.minute} SL Time)*`,
+      `• PV: ${d.pac ?? 0} ${d.pacUnit || 'W'} | Load: ${d.pLoad ?? 0} ${d.pLoadUnit || 'W'}`,
+      `• Battery: ${d.soc ?? '—'}% (${d.batteryP ?? 0} ${d.batteryPUnit || 'W'})`,
+      `• Grid: ${d.pmeterTotal ?? 0} ${d.pmeterTotalUnit || 'W'} | E-today: ${d.eDay ?? '—'} ${d.eDayUnit || 'kWh'}`,
+    ].join('\n')
+  }
+
+  if (/mode|inverter|ml/.test(text)) {
+    const mlRes = await fetch(`${resolveMlBase(request)}/status`, { signal: AbortSignal.timeout(2000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    if (!mlRes) return 'ML service is currently offline.'
+    return [
+      `*Inverter Mode & ML Status*`,
+      `• Status: *${mlRes.status}* | Active Mode: *${mlRes.active_mode}*`,
+      mlRes.ml_prediction?.predicted_mode
+        ? `• ML Classifier: ${mlRes.ml_prediction.predicted_mode} (${Math.round((mlRes.ml_prediction.mode_confidence || 0) * 100)}%)`
+        : null,
+      `• Samples: ${mlRes.sample_count} | ${mlRes.shading_window?.note || ''}`,
+      mlRes.insights?.recommendations?.[0] ? `• Note: ${mlRes.insights.recommendations[0]}` : null,
+    ].filter(Boolean).join('\n')
+  }
+
+  if (/report|status|health|solar|all/.test(text)) {
+    return buildWhatsAppReport(activeSession, request)
+  }
+
+  return `Unknown command. Reply *help* for commands (*report*, *weather*, *live*, *battery*, *mode*).`
+}
+
+async function syncAndTrainMl(activeSession, request, days = 7) {
+  const mlBase = resolveMlBase(request)
+  const points = []
+  for (let offset = days - 1; offset >= 0; offset -= 1) {
+    const d = new Date(Date.now() - offset * 86_400_000)
+    const { dateStr } = colomboDateParts(d)
+    const dayRes = await chart(activeSession, 'day', dateStr, 330).catch(() => null)
+    for (const pt of dayRes?.data?.curve || []) {
+      const ts = pt.dateStamp || pt.date
+      if (!ts) continue
+      points.push({
+        dateStamp: ts,
+        powerKw: Number(pt.power ?? 0),
+        loadPowerKw: Number(pt.loadPower ?? 0),
+        batteryKw: Number(pt.battery ?? 0),
+        pMeterKw: Number(pt.pMeter ?? 0),
+        soc: pt.soc !== undefined && pt.soc !== null ? Number(pt.soc) : null,
+      })
+    }
+  }
+
+  const backfillRes = await fetch(`${mlBase}/backfill`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timezone: 'Asia/Colombo', points, autoTrain: true }),
+  }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+
+  const ingestRes = await ingestLiveToMl(activeSession, request)
   return { backfill: backfillRes, status: ingestRes }
 }
 
