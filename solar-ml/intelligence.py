@@ -566,3 +566,295 @@ class MLState:
             "mode_confidence": mode_confidence,
             "model_trained": True,
         }
+
+
+SITE_LAT_DEG = 9.6615
+SITE_LNG_DEG = 80.0255
+INVERTER_MAX_AC_KW = 5.0
+
+
+def clear_sky_pv_kw(date_str: str, hour_float: float, temp_c: float = 29.0) -> float:
+    """Physical clear-sky PV estimate (kW) for Manipay, Jaffna (9.6615N, 80.0255E) capped at 5 kW AC."""
+    if hour_float < 5.75 or hour_float > 18.5:
+        return 0.0
+    try:
+        dt = datetime.strptime(date_str[:10], "%Y-%m-%d")
+        doy = dt.timetuple().tm_yday
+    except Exception:
+        doy = 180
+    # Solar declination & hour angle (UTC+5:30 -> solar noon ~12:10 local)
+    decl = math.radians(23.44 * math.sin(math.radians((360.0 / 365.0) * (doy - 81))))
+    lat = math.radians(SITE_LAT_DEG)
+    solar_time = hour_float + (4.0 * (SITE_LNG_DEG - 82.5)) / 60.0
+    hour_angle = math.radians(15.0 * (solar_time - 12.0))
+    sin_elev = math.sin(lat) * math.sin(decl) + math.cos(lat) * math.cos(decl) * math.cos(hour_angle)
+    if sin_elev <= 0.02:
+        return 0.0
+    # Air-mass & temperature derating (~-0.38%/C above 25C)
+    temp_factor = max(0.82, min(1.04, 1.0 - 0.0038 * (temp_c - 25.0)))
+    dc_kw = PV_CAPACITY_KW * (sin_elev ** 1.15) * temp_factor
+    return min(INVERTER_MAX_AC_KW, max(0.0, dc_kw))
+
+
+@dataclass
+class HourlyPVForecaster:
+    """Physics + Non-Linear RBF Kernel Ridge ML forecaster for Today & Tomorrow PV."""
+
+    samples_path: Path
+    samples: list[dict[str, Any]]
+    Z_train: np.ndarray | None = None
+    X_mean: np.ndarray | None = None
+    X_std: np.ndarray | None = None
+    alpha: np.ndarray | None = None
+    y_mean: float = 1.0
+    gamma: float = 0.15
+    hour_shade: dict[int, float] | None = None
+    accuracy_pct: float | None = None
+    mae_kw: float | None = None
+    model_trained: bool = False
+    last_trained_at: str | None = None
+
+    @classmethod
+    def load(cls, data_dir: Path) -> "HourlyPVForecaster":
+        data_dir.mkdir(parents=True, exist_ok=True)
+        samples_path = data_dir / "hourly_pv_samples.jsonl"
+        samples: list[dict[str, Any]] = []
+        if samples_path.exists():
+            for line in samples_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    try:
+                        samples.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+        state = cls(samples_path=samples_path, samples=samples)
+        if len(samples) >= 12:
+            try:
+                state.train()
+            except Exception:
+                pass
+        return state
+
+    def _design_row(self, row: dict[str, Any]) -> list[float]:
+        hour = float(row.get("hour", 12))
+        rad = 2.0 * math.pi * (hour / 24.0)
+        cloud = max(0.0, min(1.0, float(row.get("cloud_pct", 0.0)) / 100.0))
+        precip = max(0.0, float(row.get("precip_mm", 0.0)))
+        uv = max(0.0, float(row.get("uv", 0.0)) / 10.0)
+        temp = float(row.get("temp_c", 29.0)) / 40.0
+        is_rain = 1.0 if precip > 0.2 else 0.0
+        is_shade = 1.0 if hour < 10.5 else 0.0
+        return [
+            math.sin(rad),
+            math.cos(rad),
+            cloud,
+            cloud * cloud,
+            is_rain,
+            min(1.0, precip / 5.0),
+            uv,
+            temp,
+            is_shade,
+            cloud * is_shade,
+            (1.0 - cloud) * uv,
+        ]
+
+    def append_bulk(self, rows: list[dict[str, Any]]) -> int:
+        by_key = {r.get("date_hour"): r for r in self.samples if r.get("date_hour")}
+        added = 0
+        for row in rows:
+            key = row.get("date_hour")
+            if not key:
+                continue
+            if key not in by_key:
+                added += 1
+            by_key[key] = row
+        self.samples = sorted(by_key.values(), key=lambda r: str(r.get("date_hour", "")))
+        with self.samples_path.open("w", encoding="utf-8") as f:
+            for r in self.samples:
+                f.write(json.dumps(r) + "\n")
+        return added
+
+    def train(self) -> dict[str, Any]:
+        if len(self.samples) < 12:
+            raise ValueError(f"Need at least 12 hourly samples to train PV forecaster (have {len(self.samples)}).")
+
+        day_samples = []
+        dates_sorted = sorted({str(r.get("date_hour", ""))[:10] for r in self.samples if r.get("date_hour")})
+        date_rank = {d: len(dates_sorted) - 1 - i for i, d in enumerate(dates_sorted)}
+
+        hour_ratios: dict[int, list[float]] = {}
+        for r in self.samples:
+            hr = int(r.get("hour", 0))
+            dh = str(r.get("date_hour", ""))
+            cs = clear_sky_pv_kw(dh[:10], hr + 0.5, float(r.get("temp_c", 29.0)))
+            if cs < 0.25:
+                continue
+            actual = max(0.0, float(r.get("actual_pv_kw", 0.0)))
+            ratio = max(0.0, min(1.15, actual / cs))
+            day_samples.append((r, cs, ratio, date_rank.get(dh[:10], 0)))
+            if float(r.get("cloud_pct", 0.0)) <= 45.0 and float(r.get("precip_mm", 0.0)) <= 0.1:
+                hour_ratios.setdefault(hr, []).append(ratio)
+
+        self.hour_shade = {}
+        for hr in range(6, 19):
+            vals = hour_ratios.get(hr, [])
+            if vals:
+                self.hour_shade[hr] = float(np.median(vals))
+            else:
+                self.hour_shade[hr] = 0.42 if hr < 10 else (0.72 if hr == 10 else 0.92)
+
+        if len(day_samples) >= 6:
+            X = np.array([self._design_row(r) for r, _, _, _ in day_samples], dtype=float)
+            self.X_mean = X.mean(axis=0)
+            self.X_std = np.where(X.std(axis=0) > 1e-6, X.std(axis=0), 1.0)
+            Z = (X - self.X_mean) / self.X_std
+            self.Z_train = Z
+
+            y = np.array(
+                [ratio / max(0.2, self.hour_shade.get(int(r.get("hour", 12)), 0.9)) for r, _, ratio, _ in day_samples],
+                dtype=float,
+            )
+            self.y_mean = float(np.mean(y))
+            y_centered = y - self.y_mean
+
+            # Adaptive RBF bandwidth via median pairwise distance
+            diff = Z[:, None, :] - Z[None, :, :]
+            d2 = np.sum(diff * diff, axis=2)
+            med_d2 = float(np.median(d2[d2 > 0])) if np.any(d2 > 0) else 4.0
+            self.gamma = 1.0 / max(1.0, med_d2)
+            K = np.exp(-self.gamma * d2)
+
+            # Recency-weighted Kernel Ridge solve: (W^{1/2} K W^{1/2} + lam I) beta = W^{1/2} y
+            w = np.array([math.exp(-0.08 * age) for _, _, _, age in day_samples], dtype=float)
+            sw = np.sqrt(w)
+            K_w = (sw[:, None] * K) * sw[None, :]
+            lam = 0.25
+            beta = np.linalg.solve(K_w + lam * np.eye(len(Z)), sw * y_centered)
+            self.alpha = sw * beta
+
+            preds_mult = np.clip(K @ self.alpha + self.y_mean, 0.1, 1.3)
+            preds = np.clip(
+                preds_mult * np.array([cs * self.hour_shade.get(int(r.get("hour", 12)), 0.9) for r, cs, _, _ in day_samples], dtype=float),
+                0.0,
+                INVERTER_MAX_AC_KW,
+            )
+            actuals = np.array([max(0.0, float(r.get("actual_pv_kw", 0.0))) for r, _, _, _ in day_samples], dtype=float)
+            mae = float(np.mean(np.abs(actuals - preds)))
+            mean_act = max(0.5, float(np.mean(actuals)))
+            self.mae_kw = round(mae, 3)
+            self.accuracy_pct = round(max(0.0, min(99.9, (1.0 - mae / mean_act) * 100.0)), 1)
+        else:
+            self.Z_train = None
+            self.alpha = None
+            self.mae_kw = None
+            self.accuracy_pct = None
+
+        self.model_trained = True
+        self.last_trained_at = datetime.utcnow().isoformat() + "Z"
+        return {
+            "model_trained": True,
+            "hourly_sample_count": len(self.samples),
+            "training_days": len(dates_sorted),
+            "accuracy_pct": self.accuracy_pct,
+            "mae_kw": self.mae_kw,
+            "last_trained_at": self.last_trained_at,
+        }
+
+    def _predict_single_kw(self, row: dict[str, Any]) -> float:
+        hour = int(row.get("hour", 0))
+        is_day = bool(row.get("is_day", 6 <= hour <= 18))
+        if not is_day or hour < 6 or hour > 18:
+            return 0.0
+        dh = str(row.get("date_hour", ""))
+        cs = clear_sky_pv_kw(dh[:10], hour + 0.5, float(row.get("temp_c", 29.0)))
+        if cs <= 0.0:
+            return 0.0
+        shade = (self.hour_shade or {}).get(hour, 0.42 if hour < 10 else (0.72 if hour == 10 else 0.92))
+        if self.alpha is not None and self.Z_train is not None and self.X_mean is not None and self.X_std is not None:
+            z_star = (np.array(self._design_row(row), dtype=float) - self.X_mean) / self.X_std
+            d2 = np.sum((self.Z_train - z_star) ** 2, axis=1)
+            k_star = np.exp(-self.gamma * d2)
+            mult = float(np.dot(k_star, self.alpha) + self.y_mean)
+            mult = max(0.12, min(1.30, mult))
+        else:
+            cloud = float(row.get("cloud_pct", 0.0))
+            mult = max(0.2, 1.0 - 0.7 * (cloud / 100.0))
+        return round(max(0.0, min(INVERTER_MAX_AC_KW, cs * shade * mult)), 2)
+
+    def predict_hours(
+        self,
+        forecast_hours: list[dict[str, Any]],
+        today_actual_hours: dict[int, float] | None = None,
+    ) -> dict[str, Any]:
+        days = len({str(r.get("date_hour", ""))[:10] for r in self.samples if r.get("date_hour")})
+        if not self.model_trained:
+            return {
+                "model_trained": False,
+                "hourly_sample_count": len(self.samples),
+                "training_days": days,
+                "accuracy_pct": None,
+                "mae_kw": None,
+                "today_predicted_kwh": None,
+                "tomorrow_predicted_kwh": None,
+                "today_hourly": [],
+                "tomorrow_hourly": [],
+                "unavailable_reason": f"Need at least 12 hourly Weather+PV samples to train (have {len(self.samples)}).",
+            }
+
+        hourly_out = [
+            {
+                "date_hour": str(row.get("date_hour", "")),
+                "hour": int(row.get("hour", 0)),
+                "predicted_pv_kw": self._predict_single_kw(row),
+                "cloud_pct": float(row.get("cloud_pct", 0.0)),
+                "precip_mm": float(row.get("precip_mm", 0.0)),
+            }
+            for row in forecast_hours
+        ]
+
+        dates = sorted({h["date_hour"][:10] for h in hourly_out if len(h["date_hour"]) >= 10})
+        today_str = dates[0] if len(dates) >= 1 else ""
+        tomorrow_str = dates[1] if len(dates) >= 2 else ""
+        today_hourly = [h for h in hourly_out if h["date_hour"].startswith(today_str)] if today_str else []
+        tomorrow_hourly = [h for h in hourly_out if h["date_hour"].startswith(tomorrow_str)] if tomorrow_str else []
+
+        # Intraday live calibration for Today using completed hours
+        calibration_factor = 1.0
+        if today_actual_hours and today_hourly:
+            act_sum = 0.0
+            pred_sum = 0.0
+            for h in today_hourly:
+                hr = h["hour"]
+                if hr in today_actual_hours and h["predicted_pv_kw"] > 0.1:
+                    act_sum += float(today_actual_hours[hr])
+                    pred_sum += h["predicted_pv_kw"]
+            if pred_sum > 0.5:
+                raw_ratio = act_sum / pred_sum
+                calibration_factor = round(max(0.75, min(1.25, 1.0 + 0.6 * (raw_ratio - 1.0))), 3)
+                for h in today_hourly:
+                    if h["hour"] in today_actual_hours:
+                        h["predicted_pv_kw"] = round(float(today_actual_hours[h["hour"]]), 2)
+                    else:
+                        h["predicted_pv_kw"] = round(min(INVERTER_MAX_AC_KW, h["predicted_pv_kw"] * calibration_factor), 2)
+
+        reason = None
+        if not forecast_hours:
+            reason = "WeatherAPI 2-day forecast hours unavailable (check WEATHERAPI_KEY)."
+        elif self.accuracy_pct is None:
+            reason = "Need at least 6 daylight hours (clear-sky PV > 0.25 kW) to compute accuracy."
+
+        return {
+            "model_trained": True,
+            "hourly_sample_count": len(self.samples),
+            "training_days": days,
+            "accuracy_pct": self.accuracy_pct,
+            "mae_kw": self.mae_kw,
+            "calibration_factor": calibration_factor,
+            "today_date": today_str,
+            "tomorrow_date": tomorrow_str,
+            "today_predicted_kwh": round(sum(h["predicted_pv_kw"] for h in today_hourly), 2),
+            "tomorrow_predicted_kwh": round(sum(h["predicted_pv_kw"] for h in tomorrow_hourly), 2),
+            "today_hourly": today_hourly,
+            "tomorrow_hourly": tomorrow_hourly,
+            "unavailable_reason": reason,
+            "last_trained_at": self.last_trained_at,
+        }

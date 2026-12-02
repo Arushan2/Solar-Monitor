@@ -5,6 +5,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from intelligence import (
+    HourlyPVForecaster,
     MLState,
     calculate_and_verify_soc,
     compute_smart_insights,
@@ -102,3 +103,31 @@ def test_weather_pv_expectation():
     w_night = {"location": "Manipay, Jaffna", "condition": "Clear", "tempC": 25, "cloudPct": 10, "precipMm": 0, "uv": 0, "isDay": False}
     res_night = evaluate_weather_pv_expectation(pv_w=0, shading={"window": "FULL_SUN", "hour_float": 23.5}, weather=w_night)
     assert res_night["pv_health"] == "NIGHTTIME"
+
+
+def test_hourly_pv_forecaster():
+    with tempfile.TemporaryDirectory() as tmp:
+        fc = HourlyPVForecaster.load(Path(tmp))
+        rows = []
+        for day in range(1, 3):
+            for h in range(6, 19):
+                rows.append({
+                    "date_hour": f"2026-12-0{day} {h:02d}:00",
+                    "hour": h,
+                    "cloud_pct": 20.0,
+                    "precip_mm": 0.0,
+                    "temp_c": 30.0,
+                    "uv": 6.0,
+                    "is_day": True,
+                    "actual_pv_kw": 3.5 if 10 <= h <= 15 else 1.2,
+                })
+        fc.append_bulk(rows)
+        t = fc.train()
+        assert t["model_trained"] is True
+        assert t["training_days"] == 2
+        pred = fc.predict_hours([
+            {"date_hour": "2026-12-03 12:00", "hour": 12, "cloud_pct": 20, "precip_mm": 0, "temp_c": 30, "uv": 6, "is_day": True},
+            {"date_hour": "2026-12-04 12:00", "hour": 12, "cloud_pct": 20, "precip_mm": 0, "temp_c": 30, "uv": 6, "is_day": True},
+        ])
+        assert pred["today_predicted_kwh"] > 2.0
+        assert pred["tomorrow_predicted_kwh"] > 2.0

@@ -35,6 +35,7 @@ const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID || waCfg.p
 const WHATSAPP_TO = (process.env.WHATSAPP_TO || waCfg.to || '').replace(/[^\d]/g, '')
 const REPORT_HOURS_SLOTS = new Set(['12:00', '17:00', '20:00'])
 let lastReportSlotSent = ''
+let lastMlTrainSlotSent = ''
 
 function loadSessions() {
   if (!existsSync(SESSION_FILE)) return
@@ -683,6 +684,23 @@ async function handler(request, response) {
         return json(response, 200, { data: await weather(session, location, timezone) })
       }
 
+      if (request.method === 'GET' && pathname === '/api/session/weatherapi') {
+        const key = process.env.WEATHERAPI_KEY || ''
+        if (!key) return json(response, 200, { data: null })
+        const q = url.searchParams.get('q') || process.env.WEATHERAPI_LOCATION || 'Manipay,Jaffna,Sri Lanka'
+        const wRes = await fetch(
+          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({
+            key,
+            q,
+            days: '3',
+            aqi: 'no',
+            alerts: 'no',
+          })}`,
+        ).catch(() => null)
+        const wJson = wRes && wRes.ok ? await wRes.json().catch(() => null) : null
+        return json(response, 200, { data: wJson })
+      }
+
       if (request.method === 'GET' && pathname === '/api/session/devices') {
         return json(response, 200, { data: await devices(session) })
       }
@@ -785,6 +803,34 @@ async function handler(request, response) {
       const days = Math.max(1, Math.min(14, Number(body?.days || 7)))
       const result = await syncAndTrainMl(session, request, days)
       return json(response, 200, { ok: true, ...result })
+    }
+
+    if (pathname === '/api/ml-pv-forecast' && request.method === 'GET') {
+      if (!session) return json(response, 401, { message: 'Please sign in.' })
+      if (!process.env.WEATHERAPI_KEY) {
+        return json(response, 200, {
+          data: { model_trained: false, unavailable_reason: 'WEATHERAPI_KEY is not configured in environment variables.' },
+        })
+      }
+      const [forecastHours, todayChartRes] = await Promise.all([
+        fetchWeatherForecastHours(2),
+        chart(session, 'day', defaultDateForPeriod('day'), 330).catch(() => null),
+      ])
+      const todayActualHours = extractCompletedHourlyPv(todayChartRes?.data?.curve || [])
+      const mlBase = resolveMlBase(request)
+      let pred = await fetch(`${mlBase}/pv-forecast/predict`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forecast_hours: forecastHours, today_actual_hours: todayActualHours }),
+      }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+      if (!pred || !pred.model_trained) {
+        const trained = await trainAndPredictHourlyPv(session, request, 7, null, forecastHours, todayActualHours).catch(() => null)
+        if (trained?.prediction) pred = trained.prediction
+      }
+      if (!pred) {
+        pred = { model_trained: false, unavailable_reason: 'Solar ML service is offline or unreachable.' }
+      }
+      return json(response, 200, { data: pred })
     }
 
     if (pathname === '/api/cron/whatsapp' && request.method === 'GET') {
@@ -1079,14 +1125,142 @@ async function handleWhatsAppCommand(text, activeSession, request) {
   return `Unknown command. Reply *help* for commands (*report*, *weather*, *live*, *battery*, *mode*).`
 }
 
+async function fetchWeatherHistoryDay(dateStr) {
+  const key = process.env.WEATHERAPI_KEY || ''
+  if (!key) return []
+  const q = process.env.WEATHERAPI_LOCATION || 'Manipay,Jaffna,Sri Lanka'
+  try {
+    const res = await fetch(
+      `https://api.weatherapi.com/v1/history.json?${new URLSearchParams({ key, q, dt: dateStr })}`,
+    )
+    if (!res.ok) return []
+    const jsonData = await res.json()
+    return jsonData?.forecast?.forecastday?.[0]?.hour || []
+  } catch {
+    return []
+  }
+}
+
+async function fetchWeatherForecastHours(days = 2) {
+  const key = process.env.WEATHERAPI_KEY || ''
+  if (!key) return []
+  const q = process.env.WEATHERAPI_LOCATION || 'Manipay,Jaffna,Sri Lanka'
+  try {
+    const res = await fetch(
+      `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
+    )
+    if (!res.ok) return []
+    const jsonData = await res.json()
+    const fdays = jsonData?.forecast?.forecastday || []
+    return fdays.flatMap((fd) =>
+      (fd.hour || []).map((h) => ({
+        date_hour: String(h.time || '').slice(0, 13) + ':00',
+        hour: Number(String(h.time || '').slice(11, 13)),
+        cloud_pct: Number(h.cloud ?? 0),
+        precip_mm: Number(h.precip_mm ?? 0),
+        temp_c: Number(h.temp_c ?? 28),
+        uv: Number(h.uv ?? 0),
+        is_day: Boolean(h.is_day),
+      })),
+    )
+  } catch {
+    return []
+  }
+}
+
+function extractCompletedHourlyPv(curve) {
+  const sl = colomboDateParts()
+  const curHour = Number(sl.hour)
+  const byHour = new Map()
+  for (const pt of curve || []) {
+    const ts = String(pt.dateStamp || pt.date || '')
+    let hr = null
+    if (/^\d{10,13}$/.test(ts)) {
+      const dt = new Date(ts.length === 10 ? Number(ts) * 1000 : Number(ts))
+      hr = Number(colomboDateParts(dt).hour)
+    } else {
+      const m = ts.match(/(\d{2}):\d{2}/)
+      if (m) hr = Number(m[1])
+    }
+    if (hr === null || !Number.isFinite(hr) || hr >= curHour) continue
+    if (!byHour.has(hr)) byHour.set(hr, [])
+    byHour.get(hr).push(Number(pt.power ?? 0))
+  }
+  const out = {}
+  for (const [hr, vals] of byHour.entries()) {
+    out[hr] = Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(3))
+  }
+  return out
+}
+
+async function trainAndPredictHourlyPv(activeSession, request, days = 7, dayCurvesMap = null, forecastHours = null, todayActualHours = null) {
+  const mlBase = resolveMlBase(request)
+  const samples = []
+  for (let offset = days - 1; offset >= 0; offset -= 1) {
+    const d = new Date(Date.now() - offset * 86_400_000)
+    const { dateStr } = colomboDateParts(d)
+    const [wxHours, curve] = await Promise.all([
+      fetchWeatherHistoryDay(dateStr),
+      dayCurvesMap?.has(dateStr)
+        ? Promise.resolve(dayCurvesMap.get(dateStr))
+        : chart(activeSession, 'day', dateStr, 330).then((r) => r?.data?.curve || []).catch(() => []),
+    ])
+    if (!wxHours.length || !curve.length) continue
+    const pvByHour = new Map()
+    for (const pt of curve) {
+      const ts = String(pt.dateStamp || pt.date || '')
+      let hr = null
+      if (/^\d{10,13}$/.test(ts)) {
+        const dt = new Date(ts.length === 10 ? Number(ts) * 1000 : Number(ts))
+        hr = Number(colomboDateParts(dt).hour)
+      } else {
+        const m = ts.match(/(\d{2}):\d{2}/)
+        if (m) hr = Number(m[1])
+      }
+      if (hr === null || !Number.isFinite(hr)) continue
+      if (!pvByHour.has(hr)) pvByHour.set(hr, [])
+      pvByHour.get(hr).push(Number(pt.power ?? 0))
+    }
+    for (const wh of wxHours) {
+      const hr = Number(String(wh.time || '').slice(11, 13))
+      const vals = pvByHour.get(hr)
+      if (!vals || !vals.length) continue
+      const avgPvKw = vals.reduce((a, b) => a + b, 0) / vals.length
+      samples.push({
+        date_hour: `${dateStr} ${String(hr).padStart(2, '0')}:00`,
+        hour: hr,
+        cloud_pct: Number(wh.cloud ?? 0),
+        precip_mm: Number(wh.precip_mm ?? 0),
+        temp_c: Number(wh.temp_c ?? 28),
+        uv: Number(wh.uv ?? 0),
+        is_day: Boolean(wh.is_day),
+        actual_pv_kw: Number(avgPvKw.toFixed(3)),
+      })
+    }
+  }
+  const fHours = forecastHours || (await fetchWeatherForecastHours(2))
+  const todayStr = colomboDateParts().dateStr
+  const actuals =
+    todayActualHours ||
+    extractCompletedHourlyPv(dayCurvesMap?.get(todayStr) || [])
+  return fetch(`${mlBase}/pv-forecast/train`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ samples, forecast_hours: fHours, today_actual_hours: actuals }),
+  }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+}
+
 async function syncAndTrainMl(activeSession, request, days = 7) {
   const mlBase = resolveMlBase(request)
   const points = []
+  const dayCurvesMap = new Map()
   for (let offset = days - 1; offset >= 0; offset -= 1) {
     const d = new Date(Date.now() - offset * 86_400_000)
     const { dateStr } = colomboDateParts(d)
     const dayRes = await chart(activeSession, 'day', dateStr, 330).catch(() => null)
-    for (const pt of dayRes?.data?.curve || []) {
+    const curve = dayRes?.data?.curve || []
+    dayCurvesMap.set(dateStr, curve)
+    for (const pt of curve) {
       const ts = pt.dateStamp || pt.date
       if (!ts) continue
       points.push({
@@ -1100,14 +1274,17 @@ async function syncAndTrainMl(activeSession, request, days = 7) {
     }
   }
 
-  const backfillRes = await fetch(`${mlBase}/backfill`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ timezone: 'Asia/Colombo', points, autoTrain: true }),
-  }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+  const [backfillRes, pvForecastRes, ingestRes] = await Promise.all([
+    fetch(`${mlBase}/backfill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timezone: 'Asia/Colombo', points, autoTrain: true }),
+    }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    trainAndPredictHourlyPv(activeSession, request, days, dayCurvesMap).catch(() => null),
+    ingestLiveToMl(activeSession, request),
+  ])
 
-  const ingestRes = await ingestLiveToMl(activeSession, request)
-  return { backfill: backfillRes, status: ingestRes }
+  return { backfill: backfillRes, pvForecast: pvForecastRes, status: ingestRes }
 }
 
 async function buildWhatsAppReport(activeSession, request = null) {
@@ -1239,21 +1416,26 @@ if (!IS_VERCEL) {
     }
   }, 55_000)
 
-  // Scheduled WhatsApp reports at 12:00 PM, 5:00 PM, and 8:00 PM (Asia/Colombo)
+  // Scheduled WhatsApp reports (12:00 PM, 5:00 PM, 8:00 PM) + 12:05 AM ML training (Asia/Colombo)
   setInterval(async () => {
+    const sl = colomboDateParts()
+    const hhmm = `${sl.hour}:${sl.minute}`
+    const slotKey = `${sl.dateStr} ${hhmm}`
+
+    if (hhmm === '00:05' && slotKey !== lastMlTrainSlotSent) {
+      lastMlTrainSlotSent = slotKey
+      try {
+        const activeSession = await resolveActiveSession(null)
+        if (activeSession) {
+          await syncAndTrainMl(activeSession, null, 2)
+          console.log(`[ml-train] Completed 00:05 AM auto-training for ${sl.dateStr}`)
+        }
+      } catch (err) {
+        console.error('[ml-train error]', err.message)
+      }
+    }
+
     if (!WHATSAPP_ACCESS_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_TO) return
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Colombo',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).formatToParts(new Date())
-    const get = (t) => parts.find((p) => p.type === t)?.value || ''
-    const hhmm = `${get('hour')}:${get('minute')}`
-    const slotKey = `${get('year')}-${get('month')}-${get('day')} ${hhmm}`
     if (!REPORT_HOURS_SLOTS.has(hhmm) || slotKey === lastReportSlotSent) return
     lastReportSlotSent = slotKey
     try {

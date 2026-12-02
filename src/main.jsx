@@ -1,8 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Progress,
+  TabsList,
+  TabsTrigger,
+} from './components/ui.jsx'
 import './styles.css'
 
-const REFRESH_MS = 60_000
 const DEFAULT_STATION_ID = '1969676104058744834'
 
 const format = (value, unit = '') =>
@@ -36,20 +47,20 @@ function shiftDateStr(period, current, delta) {
 }
 
 const OVERVIEW_DAY_SERIES = [
-  { key: 'power', label: 'PV Power', unit: 'kW', color: '#f7b731' },
-  { key: 'loadPower', label: 'Load Power', unit: 'kW', color: '#5ca8ff' },
-  { key: 'battery', label: 'Battery Power', unit: 'kW', color: '#42c6a5' },
-  { key: 'pMeter', label: 'Meter Power', unit: 'kW', color: '#ee7b8d' },
-  { key: 'soc', label: 'Battery SOC', unit: '%', color: '#b388ff', axis: 'right' },
+  { key: 'power', label: 'PV Power', unit: 'kW', color: '#f59e0b' },
+  { key: 'loadPower', label: 'Load Power', unit: 'kW', color: '#3b82f6' },
+  { key: 'battery', label: 'Battery Power', unit: 'kW', color: '#10b981' },
+  { key: 'pMeter', label: 'Meter Power', unit: 'kW', color: '#f43f5e' },
+  { key: 'soc', label: 'Battery SOC', unit: '%', color: '#a855f7', axis: 'right' },
 ]
 
 const OVERVIEW_ENERGY_SERIES = (unit = 'kWh') => [
-  { key: 'eTotal', label: 'PV Production', unit, color: '#f7b731' },
-  { key: 'eSell', label: 'Grid Feed-in', unit, color: '#42c6a5' },
-  { key: 'eBuy', label: 'Energy Purchased', unit, color: '#ee7b8d' },
-  { key: 'batteryCharge', label: 'Charging Energy', unit, color: '#7fd4ff' },
-  { key: 'batteryDischarge', label: 'Discharging Energy', unit, color: '#b388ff' },
-  { key: 'load', label: 'Load Consumption', unit, color: '#5ca8ff' },
+  { key: 'eTotal', label: 'PV Production', unit, color: '#f59e0b' },
+  { key: 'eSell', label: 'Grid Feed-in', unit, color: '#10b981' },
+  { key: 'eBuy', label: 'Energy Purchased', unit, color: '#f43f5e' },
+  { key: 'batteryCharge', label: 'Charging Energy', unit, color: '#06b6d4' },
+  { key: 'batteryDischarge', label: 'Discharging Energy', unit, color: '#a855f7' },
+  { key: 'load', label: 'Load Consumption', unit, color: '#3b82f6' },
 ]
 
 const DEVICE_METRIC_GROUPS = [
@@ -59,8 +70,8 @@ const DEVICE_METRIC_GROUPS = [
     period: 'day',
     iecPath: '',
     series: [
-      { key: 'ppvInput', label: 'PV Input Power', unit: 'W', color: '#f7b731' },
-      { key: 'pload', label: 'Load Power', unit: 'W', color: '#5ca8ff' },
+      { key: 'ppvInput', label: 'PV Input Power', unit: 'W', color: '#f59e0b' },
+      { key: 'pload', label: 'Load Power', unit: 'W', color: '#3b82f6' },
     ],
   },
   {
@@ -69,10 +80,10 @@ const DEVICE_METRIC_GROUPS = [
     period: 'day',
     iecPath: 'vpv1,vpv2,ipv1,ipv2',
     series: [
-      { key: 'vpv1', label: 'PV1 Voltage', unit: 'V', color: '#f7b731' },
-      { key: 'vpv2', label: 'PV2 Voltage', unit: 'V', color: '#ff8a65' },
-      { key: 'ipv1', label: 'PV1 Current', unit: 'A', color: '#42c6a5' },
-      { key: 'ipv2', label: 'PV2 Current', unit: 'A', color: '#7fd4ff' },
+      { key: 'vpv1', label: 'PV1 Voltage', unit: 'V', color: '#f59e0b' },
+      { key: 'vpv2', label: 'PV2 Voltage', unit: 'V', color: '#fb923c' },
+      { key: 'ipv1', label: 'PV1 Current', unit: 'A', color: '#10b981' },
+      { key: 'ipv2', label: 'PV2 Current', unit: 'A', color: '#06b6d4' },
     ],
   },
   {
@@ -81,12 +92,12 @@ const DEVICE_METRIC_GROUPS = [
     period: 'day',
     iecPath: 'soc,soh,batteryV,batteryI,minCellVoltage,maxCellVoltage',
     series: [
-      { key: 'soc', label: 'SOC', unit: '%', color: '#b388ff', axis: 'right' },
-      { key: 'soh', label: 'SOH', unit: '%', color: '#42c6a5', axis: 'right' },
-      { key: 'batteryV', label: 'Battery Voltage', unit: 'V', color: '#f7b731' },
-      { key: 'batteryI', label: 'Battery Current', unit: 'A', color: '#5ca8ff' },
-      { key: 'minCellVoltage', label: 'Min Cell V', unit: 'V', color: '#7fd4ff' },
-      { key: 'maxCellVoltage', label: 'Max Cell V', unit: 'V', color: '#ee7b8d' },
+      { key: 'soc', label: 'SOC', unit: '%', color: '#a855f7', axis: 'right' },
+      { key: 'soh', label: 'SOH', unit: '%', color: '#10b981', axis: 'right' },
+      { key: 'batteryV', label: 'Battery Voltage', unit: 'V', color: '#f59e0b' },
+      { key: 'batteryI', label: 'Battery Current', unit: 'A', color: '#3b82f6' },
+      { key: 'minCellVoltage', label: 'Min Cell V', unit: 'V', color: '#06b6d4' },
+      { key: 'maxCellVoltage', label: 'Max Cell V', unit: 'V', color: '#f43f5e' },
     ],
   },
   {
@@ -95,8 +106,8 @@ const DEVICE_METRIC_GROUPS = [
     period: 'day',
     iecPath: 'temperature1,bmsPackTemperature',
     series: [
-      { key: 'temperature1', label: 'Inverter Temp', unit: '°C', color: '#ee7b8d' },
-      { key: 'bmsPackTemperature', label: 'Battery Temp', unit: '°C', color: '#42c6a5' },
+      { key: 'temperature1', label: 'Inverter Temp', unit: '°C', color: '#f43f5e' },
+      { key: 'bmsPackTemperature', label: 'Battery Temp', unit: '°C', color: '#10b981' },
     ],
   },
   {
@@ -105,12 +116,12 @@ const DEVICE_METRIC_GROUPS = [
     period: 'month',
     iecPath: '',
     series: [
-      { key: 'epvDay', label: 'PV Energy', unit: 'kWh', color: '#f7b731' },
-      { key: 'eloadUpDay', label: 'Load Energy', unit: 'kWh', color: '#5ca8ff' },
-      { key: 'esellDay', label: 'Grid Feed-in', unit: 'kWh', color: '#42c6a5' },
-      { key: 'ebuyDay', label: 'Purchased', unit: 'kWh', color: '#ee7b8d' },
-      { key: 'ebatteryChargeDaily', label: 'Charged', unit: 'kWh', color: '#7fd4ff' },
-      { key: 'ebatteryDischargeDaily', label: 'Discharged', unit: 'kWh', color: '#b388ff' },
+      { key: 'epvDay', label: 'PV Energy', unit: 'kWh', color: '#f59e0b' },
+      { key: 'eloadUpDay', label: 'Load Energy', unit: 'kWh', color: '#3b82f6' },
+      { key: 'esellDay', label: 'Grid Feed-in', unit: 'kWh', color: '#10b981' },
+      { key: 'ebuyDay', label: 'Purchased', unit: 'kWh', color: '#f43f5e' },
+      { key: 'ebatteryChargeDaily', label: 'Charged', unit: 'kWh', color: '#06b6d4' },
+      { key: 'ebatteryDischargeDaily', label: 'Discharged', unit: 'kWh', color: '#a855f7' },
     ],
   },
 ]
@@ -120,9 +131,7 @@ function downloadCsv(filename, rows) {
   const keys = Array.from(new Set(rows.flatMap((r) => Object.keys(r))))
   const lines = [
     keys.join(','),
-    ...rows.map((row) =>
-      keys.map((k) => JSON.stringify(row[k] ?? '')).join(','),
-    ),
+    ...rows.map((row) => keys.map((k) => JSON.stringify(row[k] ?? '')).join(',')),
   ]
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
   const url = URL.createObjectURL(blob)
@@ -131,6 +140,263 @@ function downloadCsv(filename, rows) {
   link.download = filename
   link.click()
   URL.revokeObjectURL(url)
+}
+
+function EnergyFlowDiagram({ live }) {
+  const pv = Number(live?.pac || 0)
+  const load = Number(live?.pLoad || 0)
+  const backup = Number(live?.totalBackupPower || 0)
+  const grid = Number(live?.pmeterTotal || 0)
+  const batt = Number(live?.batteryP || 0)
+  const soc = Number(live?.soc || 0)
+
+  // Determine physical energy directions
+  const pvFlow = pv > 15
+  const loadFlow = load > 15
+  const backupFlow = backup > 15
+  const gridImporting = grid > 20
+  const gridExporting = grid < -20
+  const battCharging = (pv > load + 50 && Math.abs(batt) > 20) || batt < -20
+  const battDischarging = !battCharging && batt > 20
+
+  const battLabel = battCharging ? 'Charging' : battDischarging ? 'Discharging' : 'Idle'
+  const gridLabel = gridImporting ? 'Importing' : gridExporting ? 'Exporting' : 'Idle'
+
+  return (
+    <svg className="flow-svg" viewBox="0 0 640 245" role="img" aria-label="Live energy flow">
+      {/* Solar PV -> Inverter */}
+      <path
+        id="path-pv"
+        d="M 135 54 L 260 98"
+        className={`flow-line ${pvFlow ? 'flow-line-active' : ''}`}
+        stroke={pvFlow ? '#f59e0b' : '#27272a'}
+      />
+      {/* Grid <-> Inverter */}
+      <path
+        id="path-grid"
+        d="M 135 154 L 260 112"
+        className={`flow-line ${gridImporting ? 'flow-line-active' : gridExporting ? 'flow-line-reverse' : ''}`}
+        stroke={gridImporting ? '#f43f5e' : gridExporting ? '#10b981' : '#27272a'}
+      />
+      {/* Inverter -> Home Load */}
+      <path
+        id="path-load"
+        d="M 380 98 L 505 54"
+        className={`flow-line ${loadFlow ? 'flow-line-active' : ''}`}
+        stroke={loadFlow ? '#3b82f6' : '#27272a'}
+      />
+      {/* Inverter <-> Battery */}
+      <path
+        id="path-batt"
+        d="M 380 112 L 505 154"
+        className={`flow-line ${battCharging ? 'flow-line-active' : battDischarging ? 'flow-line-reverse' : ''}`}
+        stroke={battCharging ? '#10b981' : battDischarging ? '#a855f7' : '#27272a'}
+      />
+      {/* Inverter -> Backup Load */}
+      <path
+        id="path-backup"
+        d="M 320 144 L 320 176"
+        className={`flow-line ${backupFlow ? 'flow-line-active' : ''}`}
+        stroke={backupFlow ? '#06b6d4' : '#27272a'}
+      />
+
+      {/* Animated directional energy dots */}
+      {pvFlow && (
+        <circle r="3.5" fill="#f59e0b">
+          <animateMotion dur="1.4s" repeatCount="indefinite" path="M 135 54 L 260 98" />
+        </circle>
+      )}
+      {loadFlow && (
+        <circle r="3.5" fill="#3b82f6">
+          <animateMotion dur="1.4s" repeatCount="indefinite" path="M 380 98 L 505 54" />
+        </circle>
+      )}
+      {gridImporting && (
+        <circle r="3.5" fill="#f43f5e">
+          <animateMotion dur="1.4s" repeatCount="indefinite" path="M 135 154 L 260 112" />
+        </circle>
+      )}
+      {gridExporting && (
+        <circle r="3.5" fill="#10b981">
+          <animateMotion dur="1.4s" repeatCount="indefinite" path="M 260 112 L 135 154" />
+        </circle>
+      )}
+      {battCharging && (
+        <circle r="3.5" fill="#10b981">
+          <animateMotion dur="1.4s" repeatCount="indefinite" path="M 380 112 L 505 154" />
+        </circle>
+      )}
+      {battDischarging && (
+        <circle r="3.5" fill="#a855f7">
+          <animateMotion dur="1.4s" repeatCount="indefinite" path="M 505 154 L 380 112" />
+        </circle>
+      )}
+      {backupFlow && (
+        <circle r="3.5" fill="#06b6d4">
+          <animateMotion dur="1.1s" repeatCount="indefinite" path="M 320 144 L 320 176" />
+        </circle>
+      )}
+
+      {/* Solar PV */}
+      <g transform="translate(15, 18)">
+        <rect width="120" height="72" rx="10" fill="#09090b" stroke={pvFlow ? '#f59e0b' : '#27272a'} />
+        <text x="14" y="25" fill="#a1a1aa" fontSize="11">☀ Solar PV</text>
+        <text x="14" y="52" fill="#fafafa" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+          {format(live?.pac, live?.pacUnit || 'W')}
+        </text>
+      </g>
+
+      {/* Grid */}
+      <g transform="translate(15, 118)">
+        <rect width="120" height="72" rx="10" fill="#09090b" stroke={gridImporting ? '#f43f5e' : gridExporting ? '#10b981' : '#27272a'} />
+        <text x="14" y="24" fill="#a1a1aa" fontSize="11">⚡ Grid · {gridLabel}</text>
+        <text x="14" y="52" fill="#fafafa" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+          {format(live?.pmeterTotal, live?.pmeterTotalUnit || 'W')}
+        </text>
+      </g>
+
+      {/* Inverter Hub */}
+      <g transform="translate(260, 62)">
+        <rect width="120" height="82" rx="12" fill="#18181b" stroke="#10b981" strokeWidth="1.5" />
+        <text x="60" y="26" textAnchor="middle" fill="#34d399" fontSize="11" fontWeight="600">INVERTER</text>
+        <text x="60" y="47" textAnchor="middle" fill="#fafafa" fontSize="13" fontWeight="700">
+          {live?.instatlledPowerValue || live?.componentCapacity || '5.8'} {live?.instatlledPowerUnit || 'kWp'}
+        </text>
+        <text x="60" y="66" textAnchor="middle" fill="#71717a" fontSize="10">STH-5KTL-LS-P</text>
+      </g>
+
+      {/* Backup Load */}
+      <g transform="translate(250, 176)">
+        <rect width="140" height="58" rx="10" fill="#09090b" stroke={backupFlow ? '#06b6d4' : '#27272a'} />
+        <text x="70" y="21" textAnchor="middle" fill="#a1a1aa" fontSize="11">↯ Backup Load</text>
+        <text x="70" y="44" textAnchor="middle" fill="#fafafa" fontSize="14" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+          {format(live?.totalBackupPower, live?.totalBackupPowerUnit || 'W')}
+        </text>
+      </g>
+
+      {/* Home Load */}
+      <g transform="translate(505, 18)">
+        <rect width="120" height="72" rx="10" fill="#09090b" stroke={loadFlow ? '#3b82f6' : '#27272a'} />
+        <text x="14" y="25" fill="#a1a1aa" fontSize="11">⌂ Home Load</text>
+        <text x="14" y="52" fill="#fafafa" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+          {format(live?.pLoad, live?.pLoadUnit || 'W')}
+        </text>
+      </g>
+
+      {/* Battery */}
+      <g transform="translate(505, 118)">
+        <rect width="120" height="72" rx="10" fill="#09090b" stroke={battCharging ? '#10b981' : battDischarging ? '#a855f7' : '#27272a'} />
+        <text x="14" y="24" fill="#a1a1aa" fontSize="11">🔋 {soc}% · {battLabel}</text>
+        <text x="14" y="52" fill="#fafafa" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+          {format(live?.batteryP, live?.batteryPUnit || 'W')}
+        </text>
+      </g>
+    </svg>
+  )
+}
+
+function WeatherForecastChart({ hours }) {
+  const [hoverIdx, setHoverIdx] = useState(null)
+  if (!hours?.length) return null
+
+  const width = 720
+  const height = 210
+  const pad = { top: 20, right: 40, bottom: 32, left: 42 }
+  const plotW = width - pad.left - pad.right
+  const plotH = height - pad.top - pad.bottom
+
+  const x = (i) => pad.left + (i / Math.max(1, hours.length - 1)) * plotW
+  const yPct = (v) => pad.top + (1 - Math.max(0, Math.min(100, v)) / 100) * plotH
+  const temps = hours.map((h) => Number(h.temp_c || 25))
+  const tMin = Math.floor(Math.min(...temps) - 2)
+  const tMax = Math.ceil(Math.max(...temps) + 2)
+  const yTemp = (t) => pad.top + (1 - (t - tMin) / Math.max(1, tMax - tMin)) * plotH
+
+  const cloudArea = [
+    `M ${x(0)},${yPct(0)}`,
+    ...hours.map((h, i) => `L ${x(i)},${yPct(h.cloud)}`),
+    `L ${x(hours.length - 1)},${yPct(0)} Z`,
+  ].join(' ')
+
+  const tempLine = hours.map((h, i) => `${x(i)},${yTemp(h.temp_c)}`).join(' ')
+  const hover = hoverIdx !== null ? hours[hoverIdx] : null
+
+  return (
+    <div className="chart-stage">
+      <div className="legend">
+        <span className="legend-pill"><i style={{ background: '#64748b' }} />Cloud %</span>
+        <span className="legend-pill"><i style={{ background: '#06b6d4' }} />Rain Chance %</span>
+        <span className="legend-pill"><i style={{ background: '#f59e0b' }} />Temp °C</span>
+      </div>
+      <svg
+        className="power-chart"
+        viewBox={`0 0 ${width} ${height}`}
+        onMouseMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect()
+          const relX = ((e.clientX - rect.left) / rect.width) * width
+          const ratio = Math.max(0, Math.min(1, (relX - pad.left) / Math.max(1, plotW)))
+          setHoverIdx(Math.round(ratio * (hours.length - 1)))
+        }}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        {[0, 25, 50, 75, 100].map((pct) => (
+          <g key={pct}>
+            <line x1={pad.left} x2={width - pad.right} y1={yPct(pct)} y2={yPct(pct)} className="grid-line" />
+            <text x={pad.left - 8} y={yPct(pct) + 4} textAnchor="end">{pct}%</text>
+          </g>
+        ))}
+
+        {/* Cloud Cover Area */}
+        <path d={cloudArea} fill="rgba(148, 163, 184, 0.22)" stroke="#94a3b8" strokeWidth="1.5" />
+
+        {/* Rain Chance Bars */}
+        {hours.map((h, i) => {
+          const barW = Math.max(3, (plotW / hours.length) * 0.45)
+          const hVal = Number(h.chance_of_rain || 0)
+          return (
+            <rect
+              key={i}
+              x={x(i) - barW / 2}
+              y={yPct(hVal)}
+              width={barW}
+              height={Math.max(1, yPct(0) - yPct(hVal))}
+              fill="rgba(6, 182, 212, 0.55)"
+              rx="2"
+            />
+          )
+        })}
+
+        {/* Temperature Line */}
+        <polyline points={tempLine} fill="none" stroke="#f59e0b" strokeWidth="2.5" strokeLinecap="round" />
+
+        {/* Right axis min/max temp */}
+        <text x={width - pad.right + 6} y={pad.top + 6} textAnchor="start" fill="#f59e0b">{tMax}°C</text>
+        <text x={width - pad.right + 6} y={height - pad.bottom} textAnchor="start" fill="#f59e0b">{tMin}°C</text>
+
+        {hours.filter((_, i) => i % 4 === 0 || i === hours.length - 1).map((h) => {
+          const idx = hours.indexOf(h)
+          return (
+            <text key={idx} x={x(idx)} y={height - 10} textAnchor="middle">
+              {String(h.time || '').slice(11, 16)}
+            </text>
+          )
+        })}
+
+        {hoverIdx !== null && (
+          <line x1={x(hoverIdx)} x2={x(hoverIdx)} y1={pad.top} y2={height - pad.bottom} className="hover-line" />
+        )}
+      </svg>
+
+      {hover && (
+        <div className="chart-tooltip">
+          <strong>{String(hover.time || '').slice(11, 16)} · {hover.condition?.text}</strong>
+          <div className="tooltip-row"><i style={{ background: '#f59e0b' }} /><span>Temperature</span><b>{hover.temp_c}°C</b></div>
+          <div className="tooltip-row"><i style={{ background: '#94a3b8' }} /><span>Cloud Cover</span><b>{hover.cloud}%</b></div>
+          <div className="tooltip-row"><i style={{ background: '#06b6d4' }} /><span>Rain Chance</span><b>{hover.chance_of_rain}%</b></div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) {
@@ -167,9 +433,9 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
     )
   }
 
-  const width = 940
-  const height = 320
-  const pad = { top: 24, right: 48, bottom: 38, left: 58 }
+  const width = 960
+  const height = 310
+  const pad = { top: 22, right: 48, bottom: 36, left: 56 }
   const plotW = width - pad.left - pad.right
   const plotH = height - pad.top - pad.bottom
 
@@ -239,9 +505,7 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
       const monthNum = /^\d{1,2}$/.test(raw) ? Number(raw) : 0
       if (monthNum >= 1 && monthNum <= 12) return MONTHS[monthNum - 1]
     }
-    if (period === 'month' && /^\d{1,2}$/.test(raw)) {
-      return `Day ${raw}`
-    }
+    if (period === 'month' && /^\d{1,2}$/.test(raw)) return `Day ${raw}`
     return raw.replace('T', ' ').slice(0, 16)
   }
 
@@ -316,52 +580,59 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
 
           {mode === 'bar'
             ? curve.map((pt, ptIdx) => {
-              const groupW = (plotW / Math.max(1, curve.length)) * 0.76
-              const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
-              const startX = x(ptIdx) - groupW / 2
-              return activeSeries.map((s, sIdx) => {
-                const val = Number(pt[s.key])
-                if (!Number.isFinite(val)) return null
-                const zeroY = yLeft(0)
-                const valY = yLeft(val)
-                const barH = Math.max(1, Math.abs(zeroY - valY))
-                return (
-                  <rect
-                    key={`${ptIdx}-${s.key}`}
-                    x={startX + sIdx * barW}
-                    y={Math.min(zeroY, valY)}
-                    width={Math.max(1.5, barW - 1)}
-                    height={barH}
-                    rx="2"
-                    fill={s.color}
-                    opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.45}
-                  />
-                )
-              })
-            })
-            : activeSeries.map((s) => {
-              const yFn = s.axis === 'right' ? yRight : yLeft
-              const points = curve
-                .map((pt, i) => {
-                  const v = Number(pt[s.key])
-                  return Number.isFinite(v) ? `${x(i)},${yFn(v)}` : null
+                const groupW = (plotW / Math.max(1, curve.length)) * 0.76
+                const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
+                const startX = x(ptIdx) - groupW / 2
+                return activeSeries.map((s, sIdx) => {
+                  const val = Number(pt[s.key])
+                  if (!Number.isFinite(val)) return null
+                  const zeroY = yLeft(0)
+                  const valY = yLeft(val)
+                  const barH = Math.max(1, Math.abs(zeroY - valY))
+                  return (
+                    <rect
+                      key={`${ptIdx}-${s.key}`}
+                      x={startX + sIdx * barW}
+                      y={Math.min(zeroY, valY)}
+                      width={Math.max(1.5, barW - 1)}
+                      height={barH}
+                      rx="3"
+                      fill={s.color}
+                      opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.4}
+                    />
+                  )
                 })
-                .filter(Boolean)
-                .join(' ')
-              if (!points) return null
-              return (
-                <polyline
-                  key={s.key}
-                  points={points}
-                  fill="none"
-                  stroke={s.color}
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
-                />
-              )
-            })}
+              })
+            : activeSeries.map((s) => {
+                const yFn = s.axis === 'right' ? yRight : yLeft
+                const coords = curve
+                  .map((pt, i) => {
+                    const v = Number(pt[s.key])
+                    return Number.isFinite(v) ? [x(i), yFn(v)] : null
+                  })
+                  .filter(Boolean)
+                if (!coords.length) return null
+                const points = coords.map(([cx, cy]) => `${cx},${cy}`).join(' ')
+                const zeroY = yLeft(0)
+                const areaPath =
+                  s.axis !== 'right' && (s.key === 'power' || s.key === 'ppvInput')
+                    ? `M ${coords[0][0]},${zeroY} L ${coords.map(([cx, cy]) => `${cx},${cy}`).join(' L ')} L ${coords[coords.length - 1][0]},${zeroY} Z`
+                    : null
+                return (
+                  <g key={s.key}>
+                    {areaPath && <path d={areaPath} fill={s.color} opacity="0.1" />}
+                    <polyline
+                      points={points}
+                      fill="none"
+                      stroke={s.color}
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
+                    />
+                  </g>
+                )
+              })}
 
           {hoverIdx !== null && (
             <line
@@ -374,7 +645,7 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
           )}
 
           {labelIndices.map((idx) => (
-            <text key={idx} x={x(idx)} y={height - 12} textAnchor="middle">
+            <text key={idx} x={x(idx)} y={height - 10} textAnchor="middle">
               {formatXLabel(curve[idx])}
             </text>
           ))}
@@ -402,19 +673,19 @@ function App() {
   const [form, setForm] = useState({ email: '', password: '', stationId: DEFAULT_STATION_ID })
   const [activeTab, setActiveTab] = useState('overview')
 
-  // Overview state
   const [overview, setOverview] = useState(null)
   const [rawData, setRawData] = useState(null)
-  const [weather, setWeather] = useState(null)
-  const [showRevenueModal, setShowRevenueModal] = useState(false)
+  const [weatherApi, setWeatherApi] = useState(null)
+  const [sunwaysWeather, setSunwaysWeather] = useState(null)
+  const [showRevenue, setShowRevenue] = useState(false)
 
-  // Overview chart state
   const [period, setPeriod] = useState('day')
+  const [summaryPeriod, setSummaryPeriod] = useState('day')
+  const [energySummary, setEnergySummary] = useState({})
   const [chartDate, setChartDate] = useState(() => todayStr('day'))
   const [chart, setChart] = useState(null)
   const [chartRaw, setChartRaw] = useState(null)
 
-  // Device state
   const [devices, setDevices] = useState([])
   const [selectedDeviceId, setSelectedDeviceId] = useState('')
   const [deviceInfo, setDeviceInfo] = useState(null)
@@ -429,23 +700,75 @@ function App() {
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [secondsLeft, setSecondsLeft] = useState(60)
   const [mlStatus, setMlStatus] = useState(null)
+  const [pvForecast, setPvForecast] = useState(null)
   const [mlMessage, setMlMessage] = useState('')
   const [waMessage, setWaMessage] = useState('')
   const [waSending, setWaSending] = useState(false)
 
   const live = overview?.data ?? overview
 
+  const loadEnergySummary = useCallback(async () => {
+    try {
+      const tz = String(-new Date().getTimezoneOffset() || 330)
+      const [mRes, yRes, tRes] = await Promise.all([
+        fetch(`/api/session/chart?period=month&date=${todayStr('month')}&tzOffset=${tz}`).then((r) => (r.ok ? r.json() : null)),
+        fetch(`/api/session/chart?period=year&date=${todayStr('year')}&tzOffset=${tz}`).then((r) => (r.ok ? r.json() : null)),
+        fetch(`/api/session/chart?period=total&date=&tzOffset=${tz}`).then((r) => (r.ok ? r.json() : null)),
+      ])
+      const sumCurve = (rows) =>
+        (rows || []).reduce(
+          (acc, r) => ({
+            eTotal: acc.eTotal + Number(r.eTotal || 0),
+            load: acc.load + Number(r.load || 0),
+            chg: acc.chg + Number(r.batteryDischarge || 0), // swapped portal truth
+            dis: acc.dis + Number(r.batteryCharge || 0), // swapped portal truth
+            eSell: acc.eSell + Number(r.eSell || 0),
+            eBuy: acc.eBuy + Number(r.eBuy || 0),
+          }),
+          { eTotal: 0, load: 0, chg: 0, dis: 0, eSell: 0, eBuy: 0 },
+        )
+      const monthCurve = mRes?.data?.data?.curve || []
+      const todayNum = new Date().getDate()
+      const todayRow = monthCurve.find((r) => Number(r.date) === todayNum) || {}
+      setEnergySummary({
+        day: {
+          unit: 'kWh',
+          eTotal: Number(todayRow.eTotal || 0),
+          load: Number(todayRow.load || 0),
+          chg: Number(todayRow.batteryDischarge || 0),
+          dis: Number(todayRow.batteryCharge || 0),
+          eSell: Number(todayRow.eSell || 0),
+          eBuy: Number(todayRow.eBuy || 0),
+        },
+        month: { unit: 'kWh', ...sumCurve(monthCurve) },
+        year: { unit: 'kWh', ...sumCurve(yRes?.data?.data?.curve) },
+        total: { unit: 'MWh', ...sumCurve(tRes?.data?.data?.curve) },
+      })
+    } catch {
+      // ignore
+    }
+  }, [])
+
   const loadLiveData = useCallback(async () => {
     setState('loading')
     setError('')
     try {
-      const response = await fetch('/api/session/live')
-      const json = await response.json()
+      const [liveRes, wxApiRes] = await Promise.all([
+        fetch('/api/session/live'),
+        fetch('/api/session/weatherapi').catch(() => null),
+        loadEnergySummary(),
+      ])
+      const json = await liveRes.json()
       setRawData(json)
-      if (!response.ok) throw new Error(json.message)
+      if (!liveRes.ok) throw new Error(json.message)
       setOverview(json.data)
       setUpdatedAt(new Date())
       setState('ready')
+
+      if (wxApiRes && wxApiRes.ok) {
+        const wxJson = await wxApiRes.json().catch(() => null)
+        if (wxJson?.data) setWeatherApi(wxJson.data)
+      }
 
       const basic = json.data?.basic || json.data?.data
       if (basic?.longitude && basic?.latitude) {
@@ -454,7 +777,7 @@ function App() {
         )
         if (wRes.ok) {
           const wJson = await wRes.json()
-          setWeather(wJson.data?.data || null)
+          setSunwaysWeather(wJson.data?.data || null)
         }
       }
     } catch (requestError) {
@@ -559,9 +882,22 @@ function App() {
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.message || 'ML sync failed')
       if (data.status) setMlStatus(data.status)
-      setMlMessage(`Trained with ${data.backfill?.total_samples ?? data.status?.sample_count ?? 0} samples (7d).`)
+      if (data.pvForecast?.prediction) setPvForecast(data.pvForecast.prediction)
+      setMlMessage(`Trained with ${data.backfill?.total_samples ?? data.status?.sample_count ?? 0} samples (${days}d) + ${data.pvForecast?.trained?.hourly_sample_count ?? 0} hourly weather+PV samples.`)
     } catch (err) {
       setMlMessage(err.message)
+    }
+  }, [])
+
+  const loadPvForecast = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ml-pv-forecast')
+      if (res.ok) {
+        const json = await res.json()
+        if (json?.data) setPvForecast(json.data)
+      }
+    } catch {
+      // ignore
     }
   }, [])
 
@@ -573,11 +909,13 @@ function App() {
       setMlStatus(data)
       if (data.status === 'WAITING_FOR_DATA' || (data.sample_count || 0) < 10) {
         syncMl7Days(7)
+      } else {
+        loadPvForecast()
       }
     } catch {
-      // ML service optional if not started
+      // ML optional
     }
-  }, [syncMl7Days])
+  }, [syncMl7Days, loadPvForecast])
 
   const sendWhatsAppReport = useCallback(async () => {
     setWaSending(true)
@@ -598,19 +936,26 @@ function App() {
     }
   }, [])
 
-  const triggerMlAction = useCallback(async (endpoint, label) => {
-    setMlMessage('')
-    try {
-      const res = await fetch(`/api/ml/${endpoint}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.detail || data.message || `${label} failed`)
-      if (endpoint === 'test-trigger') setMlStatus(data)
-      else await loadMlStatus()
-      setMlMessage(`${label} succeeded.`)
-    } catch (err) {
-      setMlMessage(err.message)
-    }
-  }, [loadMlStatus])
+  const triggerMlAction = useCallback(
+    async (endpoint, label) => {
+      setMlMessage('')
+      try {
+        const res = await fetch(`/api/ml/${endpoint}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.detail || data.message || `${label} failed`)
+        if (endpoint === 'test-trigger') setMlStatus(data)
+        else await loadMlStatus()
+        setMlMessage(`${label} succeeded.`)
+      } catch (err) {
+        setMlMessage(err.message)
+      }
+    },
+    [loadMlStatus],
+  )
 
   const refreshAll = useCallback(async () => {
     try {
@@ -620,7 +965,7 @@ function App() {
         return
       }
     } catch {
-      // ignore transient keepalive error; loadLiveData will handle state
+      // ignore transient keepalive error
     }
     await Promise.all([
       loadLiveData(),
@@ -710,725 +1055,593 @@ function App() {
     setOverview(null)
     setRawData(null)
     setChart(null)
-    setWeather(null)
+    setWeatherApi(null)
+    setSunwaysWeather(null)
     setDevices([])
     setDeviceInfo(null)
     setError('')
     setState('disconnected')
   }
 
-  const handlePeriodChange = (nextPeriod) => {
-    setPeriod(nextPeriod)
-    setChartDate(todayStr(nextPeriod))
-  }
-
   const overviewCurve = chart?.data?.curve || []
-  const overviewSeries = useMemo(() => {
-    if (period === 'day') return OVERVIEW_DAY_SERIES
-    return OVERVIEW_ENERGY_SERIES(period === 'total' ? 'MWh' : 'kWh')
-  }, [period])
-
+  const overviewSeries = useMemo(
+    () => (period === 'day' ? OVERVIEW_DAY_SERIES : OVERVIEW_ENERGY_SERIES(period === 'total' ? 'MWh' : 'kWh')),
+    [period],
+  )
   const activeDeviceGroup =
     DEVICE_METRIC_GROUPS.find((g) => g.id === deviceMetricGroup) || DEVICE_METRIC_GROUPS[0]
 
-  const cards = useMemo(
-    () => [
-      ['Solar generation', live?.pac, live?.pacUnit || 'W', '☀'],
-      ['Home consumption', live?.pLoad, live?.pLoadUnit || 'W', '⌂'],
-      ['Grid power', live?.pmeterTotal, live?.pmeterTotalUnit || 'W', '⌁'],
-      ['Backup output', live?.totalBackupPower, live?.totalBackupPowerUnit || 'W', '↯'],
-    ],
-    [live],
-  )
+  const mlBadgeVariant =
+    mlStatus?.status === 'ALERT'
+      ? 'danger'
+      : mlStatus?.status === 'WARNING'
+        ? 'warning'
+        : mlStatus?.status === 'NORMAL'
+          ? 'success'
+          : 'default'
 
-  const periodNames = { day: 'Day', month: 'Month', year: 'Year', total: 'Total' }
+  const hourlyWeather = useMemo(() => {
+    const days = weatherApi?.forecast?.forecastday || []
+    return days.flatMap((d) => d.hour || []).slice(0, 24)
+  }, [weatherApi])
+
+  const forecastDays = weatherApi?.forecast?.forecastday || []
+  const curWx = weatherApi?.current
 
   return (
     <main className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span className="sun">☀</span>
-          <span>Solar Monitor</span>
-          <small>Sunways Portal · Station {form.stationId}</small>
+          <div className="brand-mark">☀</div>
+          <div>
+            <span className="brand-title">Solar Monitor</span>
+            <span className="brand-sub">Sunways STH-5KTL-LS-P · Station {form.stationId}</span>
+          </div>
         </div>
+
         {authenticated && (
           <div className="topbar-actions">
-            <nav className="main-tabs">
-              <button
-                type="button"
-                className={activeTab === 'overview' ? 'selected' : ''}
-                onClick={() => setActiveTab('overview')}
-              >
+            <TabsList>
+              <TabsTrigger active={activeTab === 'overview'} onClick={() => setActiveTab('overview')}>
                 Overview
-              </button>
-              <button
-                type="button"
-                className={activeTab === 'device' ? 'selected' : ''}
-                onClick={() => setActiveTab('device')}
-              >
+              </TabsTrigger>
+              <TabsTrigger active={activeTab === 'device'} onClick={() => setActiveTab('device')}>
                 Device Info {devices.length ? `(${devices.length})` : ''}
-              </button>
-            </nav>
-            <button
-              type="button"
-              className="quiet"
-              onClick={() => setAutoRefresh((v) => !v)}
-              title="Toggle 1-minute auto-refresh"
-            >
+              </TabsTrigger>
+            </TabsList>
+
+            <Button size="sm" onClick={() => setAutoRefresh((v) => !v)}>
               {autoRefresh ? `⏱ Auto: ${secondsLeft}s` : '⏱ Auto: Off'}
-            </button>
-            <button
-              type="button"
-              className="quiet"
-              onClick={sendWhatsAppReport}
-              disabled={waSending}
-              title="Send current Health & Day report to WhatsApp"
-            >
+            </Button>
+            <Button size="sm" onClick={sendWhatsAppReport} disabled={waSending}>
               {waSending ? 'Sending…' : '📲 Send WhatsApp'}
-            </button>
-            <button type="button" className="quiet" onClick={refreshAll}>
+            </Button>
+            <Button size="sm" onClick={refreshAll}>
               ↻ Refresh
-            </button>
-            <button type="button" className="quiet" onClick={signOut}>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={signOut}>
               Sign out
-            </button>
+            </Button>
           </div>
         )}
       </header>
 
       {!authenticated ? (
-        <section className="login-card">
-          <p className="eyebrow">SUNWAYS PORTAL SIGN-IN</p>
-          <h1>Connect to your energy system.</h1>
-          <p className="muted">
-            Use your usual Sunways portal sign-in. Credentials stay only in the local connector process.
-          </p>
-          <form onSubmit={signIn}>
+        <Card className="login-card">
+          <Badge variant="info">SUNWAYS PORTAL CONNECTOR</Badge>
+          <h1>Connect your energy system</h1>
+          <p className="muted">Sign in with your Sunways Portal account to view live telemetry, ML diagnostics, and weather forecasts.</p>
+          <form className="login-form" onSubmit={signIn}>
             <label>
-              Portal email
-              <input
-                required
-                type="email"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                autoComplete="username"
-              />
+              Portal Email
+              <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} autoComplete="username" />
             </label>
             <label>
-              Portal password
-              <input
-                required
-                type="password"
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-                autoComplete="current-password"
-              />
+              Portal Password
+              <input required type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="current-password" />
             </label>
             <label>
               Station ID
-              <input
-                required
-                value={form.stationId}
-                onChange={(e) => setForm({ ...form, stationId: e.target.value })}
-              />
+              <input required value={form.stationId} onChange={(e) => setForm({ ...form, stationId: e.target.value })} />
             </label>
-            <button className="primary" type="submit" disabled={state === 'loading'}>
+            <Button variant="primary" type="submit" disabled={state === 'loading'}>
               {state === 'loading' ? 'Signing in…' : 'Sign in'}
-            </button>
+            </Button>
           </form>
           {error && (
-            <div className="error">
-              <strong>Sign-in failed.</strong> {error}
+            <div className="alert-banner error" style={{ marginTop: 16 }}>
+              <span><strong>Sign-in failed:</strong> {error}</span>
             </div>
           )}
-        </section>
+        </Card>
       ) : activeTab === 'overview' ? (
-        <section className="dashboard">
-          <section className="hero">
+        <div className="dashboard">
+          <div className="hero-row">
             <div>
-              <p className="eyebrow">
-                {live?.allInverterOffline ? '● SYSTEM OFFLINE' : '● SYSTEM ONLINE'} ·{' '}
-                {live?.timezoneCode || 'Asia/Colombo'}
-              </p>
+              <Badge variant={live?.allInverterOffline ? 'danger' : 'success'}>
+                {live?.allInverterOffline ? '● SYSTEM OFFLINE' : '● SYSTEM ONLINE'} · {live?.timezoneCode || 'Asia/Colombo'}
+              </Badge>
               <h1>{live?.name || `Station ${form.stationId}`}</h1>
               <p className="muted">
-                {live?.approximateAddress || live?.address || 'Sunways Hybrid Station'} · Grid-tied{' '}
-                {live?.installTime ? String(live.installTime).slice(0, 10) : '—'} ·{' '}
+                {live?.approximateAddress || live?.address || 'Jaffna, Sri Lanka'} · Grid-tied {live?.installTime ? String(live.installTime).slice(0, 10) : '—'} ·{' '}
                 {updatedAt ? `Updated ${updatedAt.toLocaleTimeString()}` : 'Refreshing…'}
               </p>
             </div>
-            <div className="today">
-              <span>Today’s yield</span>
-              <strong>{format(live?.eDay, live?.eDayUnit || 'kWh')}</strong>
-              <small>
-                {live?.currencySymbol || live?.currency || ''} {format(live?.earningsDay)} earned
-              </small>
-            </div>
-          </section>
-
-          {error && (
-            <div className="error">
-              <strong>Live update failed.</strong> {error}
-            </div>
-          )}
-          {waMessage && (
-            <div className="info-panel" style={{ padding: '10px 16px' }}>
-              <small>{waMessage}</small>
-            </div>
-          )}
-
-          <div className="metric-grid">
-            {cards.map(([label, value, unit, icon]) => (
-              <article className="metric-card" key={label}>
-                <span className="metric-icon">{icon}</span>
-                <span>{label}</span>
-                <strong>{format(value, unit)}</strong>
-              </article>
-            ))}
+            <Badge variant="info">Today: {format(live?.eDay, live?.eDayUnit || 'kWh')} ({live?.currencySymbol || 'රු.'} {format(live?.earningsDay)})</Badge>
           </div>
 
-          <section className="flow">
-            <div className="flow-item solar">
-              <span>☀</span>
-              <b>Solar PV</b>
-              <strong>{format(live?.pac, live?.pacUnit || 'W')}</strong>
-            </div>
-            <div className="flow-arrow">→</div>
-            <div className="flow-item inverter">
-              <span>▣</span>
-              <b>Inverter</b>
-              <strong>
-                {live?.instatlledPowerValue || live?.componentCapacity || '—'}{' '}
-                {live?.instatlledPowerUnit || 'kWp'}
-              </strong>
-            </div>
-            <div className="flow-arrow">→</div>
-            <div className="flow-item home">
-              <span>⌂</span>
-              <b>Home Load</b>
-              <strong>{format(live?.pLoad, live?.pLoadUnit || 'W')}</strong>
-            </div>
-            <div className="flow-side">
-              <div>
-                ⚡ Grid <strong>{format(live?.pmeterTotal, live?.pmeterTotalUnit || 'W')}</strong>
-              </div>
-              <div>
-                🔋 Battery ({format(live?.soc, '%')})
-                <strong>{format(live?.batteryP, live?.batteryPUnit || 'W')}</strong>
-              </div>
-            </div>
-          </section>
+          {error && <div className="alert-banner error"><strong>Live update failed:</strong> {error}</div>}
+          {waMessage && <div className="alert-banner"><span>{waMessage}</span><Button size="sm" variant="ghost" onClick={() => setWaMessage('')}>✕</Button></div>}
 
-          <div className="summary-grid">
-            <article>
-              <span>Battery level</span>
-              <strong>{format(live?.soc, '%')}</strong>
-              <div className="battery-meter">
-                <i style={{ width: `${Math.max(0, Math.min(100, Number(live?.soc) || 0))}%` }} />
-              </div>
-              <small>Battery power: {format(live?.batteryP, live?.batteryPUnit || 'W')}</small>
-            </article>
-            <article>
-              <span>This month</span>
-              <strong>{format(live?.eMonth, live?.eMonthUnit || 'kWh')}</strong>
-              <small>
-                {live?.currencySymbol || ''} {format(live?.earningsMonth)} earned
-              </small>
-            </article>
-            <article>
-              <div className="card-head-inline">
-                <span>Lifetime energy</span>
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => setShowRevenueModal((v) => !v)}
-                >
-                  {showRevenueModal ? 'Hide details' : 'Revenue details'}
-                </button>
-              </div>
-              <strong>{format(live?.eTotal, live?.eTotalUnit || 'kWh')}</strong>
-              <small>
-                {live?.currencySymbol || ''} {format(live?.earningsTotal)} · {live?.plantTrees || 0} trees
-              </small>
-            </article>
+          {/* Period Energy Summary (Day / Month / Year / Lifetime) */}
+          {(() => {
+            const curSum = energySummary[summaryPeriod] || {}
+            const u = curSum.unit || (summaryPeriod === 'total' ? 'MWh' : 'kWh')
+            const earningMap = {
+              day: live?.earningsDay,
+              month: live?.earningsMonth,
+              year: live?.earningsYear,
+              total: live?.earningsTotal,
+            }
+            const labelMap = { day: 'Today', month: 'This Month', year: 'This Year', total: 'Lifetime' }
+            return (
+              <Card>
+                <CardHeader>
+                  <div>
+                    <CardTitle>Energy Consumption & Production — {labelMap[summaryPeriod]}</CardTitle>
+                    <CardDescription>
+                      All energy parameters from Sunways Portal (battery Charge/Discharge corrected).
+                    </CardDescription>
+                  </div>
+                  <div className="chart-controls">
+                    <Badge variant="success">
+                      {live?.currencySymbol || 'රු.'} {format(earningMap[summaryPeriod])} earned
+                    </Badge>
+                    <TabsList>
+                      {Object.entries(labelMap).map(([k, lbl]) => (
+                        <TabsTrigger key={k} active={summaryPeriod === k} onClick={() => setSummaryPeriod(k)}>
+                          {lbl}
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <div className="energy-kpi-grid">
+                    <div className="stat-tile">
+                      <span>☀ PV Production</span>
+                      <strong style={{ color: '#f59e0b' }}>{format(curSum.eTotal, u)}</strong>
+                      <small>Solar generated</small>
+                    </div>
+                    <div className="stat-tile">
+                      <span>⌂ Load Consumption</span>
+                      <strong style={{ color: '#3b82f6' }}>{format(curSum.load, u)}</strong>
+                      <small>Total home usage</small>
+                    </div>
+                    <div className="stat-tile">
+                      <span>🔋 Charging Energy</span>
+                      <strong style={{ color: '#10b981' }}>{format(curSum.chg, u)}</strong>
+                      <small>Into 16 kWh battery</small>
+                    </div>
+                    <div className="stat-tile">
+                      <span>🔋 Discharging Energy</span>
+                      <strong style={{ color: '#a855f7' }}>{format(curSum.dis, u)}</strong>
+                      <small>From 16 kWh battery</small>
+                    </div>
+                    <div className="stat-tile">
+                      <span>↑ Grid Feed-in</span>
+                      <strong style={{ color: '#06b6d4' }}>{format(curSum.eSell, u)}</strong>
+                      <small>Exported to grid</small>
+                    </div>
+                    <div className="stat-tile">
+                      <span>↓ Energy Purchased</span>
+                      <strong style={{ color: '#f43f5e' }}>{format(curSum.eBuy, u)}</strong>
+                      <small>Imported from grid</small>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            )
+          })()}
+
+          {/* Energy Flow + Yield Summary */}
+          <div className="bento-2col">
+            <Card>
+              <CardHeader>
+                <div>
+                  <CardTitle>Live Energy Flow</CardTitle>
+                  <CardDescription>Real-time power distribution across PV, Battery, Grid & Home Load.</CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <EnergyFlowDiagram live={live} />
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <div>
+                  <CardTitle>Yield & Revenue</CardTitle>
+                  <CardDescription>Daily, monthly, and lifetime generation metrics.</CardDescription>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => setShowRevenue((v) => !v)}>
+                  {showRevenue ? 'Less' : 'More'}
+                </Button>
+              </CardHeader>
+              <CardContent>
+                <div className="stat-tiles">
+                  <div className="stat-tile">
+                    <span>Today’s Yield</span>
+                    <strong>{format(live?.eDay, live?.eDayUnit || 'kWh')}</strong>
+                    <small>{live?.currencySymbol || 'රු.'} {format(live?.earningsDay)}</small>
+                  </div>
+                  <div className="stat-tile">
+                    <span>This Month</span>
+                    <strong>{format(live?.eMonth, live?.eMonthUnit || 'kWh')}</strong>
+                    <small>{live?.currencySymbol || 'රු.'} {format(live?.earningsMonth)}</small>
+                  </div>
+                  <div className="stat-tile">
+                    <span>Lifetime Energy</span>
+                    <strong>{format(live?.eTotal, live?.eTotalUnit || 'kWh')}</strong>
+                    <small>{live?.currencySymbol || 'රු.'} {format(live?.earningsTotal)}</small>
+                  </div>
+                  <div className="stat-tile">
+                    <span>CO₂ & Trees</span>
+                    <strong>{format(live?.co2, 't')}</strong>
+                    <small>{live?.plantTrees || 0} trees equivalent</small>
+                  </div>
+                </div>
+                {showRevenue && (
+                  <div className="stat-tiles" style={{ marginTop: 12 }}>
+                    <div className="stat-tile">
+                      <span>Annual Yield</span>
+                      <strong>{format(live?.eYear, live?.eYearUnit || 'kWh')}</strong>
+                      <small>{live?.currencySymbol || 'රු.'} {format(live?.earningsYear)}</small>
+                    </div>
+                    <div className="stat-tile">
+                      <span>Grid-Tied Date</span>
+                      <strong>{live?.installTime ? String(live.installTime).slice(0, 10) : '—'}</strong>
+                      <small>{live?.powerstationTypeName || 'Hybrid Residential'}</small>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
           </div>
 
-          {showRevenueModal && (
-            <section className="info-panel">
-              <h3>Yield & Environmental Impact</h3>
-              <div className="detail-grid">
+          {/* Weather Current + Graphical Forecast */}
+          {(curWx || sunwaysWeather) && (
+            <Card>
+              <CardHeader>
                 <div>
-                  <span>Daily PV Yield</span>
-                  <strong>{format(live?.eDay, live?.eDayUnit || 'kWh')}</strong>
-                  <small>{live?.currencySymbol || ''} {format(live?.earningsDay)}</small>
+                  <CardTitle>Weather & Solar Forecast — {weatherApi?.location?.name || 'Manipay, Jaffna'}</CardTitle>
+                  <CardDescription>Current conditions, 24-hour cloud/rain/temp chart & 3-day outlook.</CardDescription>
                 </div>
-                <div>
-                  <span>Monthly PV Yield</span>
-                  <strong>{format(live?.eMonth, live?.eMonthUnit || 'kWh')}</strong>
-                  <small>{live?.currencySymbol || ''} {format(live?.earningsMonth)}</small>
+                {mlStatus?.weather_pv_check && (
+                  <Badge variant={mlStatus.weather_pv_check.pv_health === 'UNDERPERFORMING' ? 'warning' : 'success'}>
+                    PV Health: {mlStatus.weather_pv_check.pv_health}
+                  </Badge>
+                )}
+              </CardHeader>
+              <CardContent>
+                <div className="weather-grid">
+                  <div className="weather-hero-box">
+                    <div className="weather-temp-row">
+                      {curWx?.condition?.icon && <img src={`https:${curWx.condition.icon}`} alt="" width="48" height="48" />}
+                      <div>
+                        <div className="weather-temp">{curWx?.temp_c ?? sunwaysWeather?.current?.temp ?? '—'}°C</div>
+                        <p className="muted">{curWx?.condition?.text || sunwaysWeather?.current?.weather || '—'}</p>
+                      </div>
+                    </div>
+                    <div className="weather-mini-grid">
+                      <div><span>Cloud Cover</span><strong>{curWx?.cloud ?? '—'}%</strong></div>
+                      <div><span>Precipitation</span><strong>{curWx?.precip_mm ?? 0} mm</strong></div>
+                      <div><span>Humidity</span><strong>{curWx?.humidity ?? sunwaysWeather?.current?.humidity ?? '—'}%</strong></div>
+                      <div><span>UV Index</span><strong>{curWx?.uv ?? '—'}</strong></div>
+                    </div>
+                  </div>
+
+                  {hourlyWeather.length > 0 ? (
+                    <WeatherForecastChart hours={hourlyWeather} />
+                  ) : (
+                    <div className="chart-empty">Hourly WeatherAPI chart loading…</div>
+                  )}
                 </div>
-                <div>
-                  <span>Annual PV Yield</span>
-                  <strong>{format(live?.eYear, live?.eYearUnit || 'kWh')}</strong>
-                  <small>{live?.currencySymbol || ''} {format(live?.earningsYear)}</small>
-                </div>
-                <div>
-                  <span>Total PV Yield</span>
-                  <strong>{format(live?.eTotal, live?.eTotalUnit || 'kWh')}</strong>
-                  <small>{live?.currencySymbol || ''} {format(live?.earningsTotal)}</small>
-                </div>
-                <div>
-                  <span>CO₂ Avoided</span>
-                  <strong>{format(live?.co2, 't')}</strong>
-                </div>
-                <div>
-                  <span>Trees Planted</span>
-                  <strong>{live?.plantTrees ?? '—'}</strong>
-                </div>
-              </div>
-            </section>
+
+                {forecastDays.length > 0 && (
+                  <div className="forecast-strip">
+                    {forecastDays.map((fd) => (
+                      <div className="forecast-pill" key={fd.date}>
+                        <span className="muted">{fd.date}</span>
+                        <strong>{fd.day?.condition?.text}</strong>
+                        <span>{fd.day?.mintemp_c}° / {fd.day?.maxtemp_c}°C · Rain {fd.day?.daily_chance_of_rain}%</span>
+                        <small className="muted">☀ {fd.astro?.sunrise} – {fd.astro?.sunset}</small>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
           )}
 
-          <section className="info-panel">
-            <div className="chart-header">
+          {/* Intelligent Solar Management (ML) */}
+          <Card>
+            <CardHeader>
               <div>
-                <p className="eyebrow">INTELLIGENT SOLAR MANAGEMENT (ML)</p>
-                <h3>
-                  {mlStatus?.status || 'OFFLINE'} · {mlStatus?.active_mode || 'General Mode'}
-                </h3>
-                <p className="muted">
-                  {mlStatus?.shading_window?.note || '5.8 kWp PV · 16 kWh Battery · STH-5KTL-LS-P'}
-                </p>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                  <Badge variant={mlBadgeVariant}>{mlStatus?.status || 'OFFLINE'}</Badge>
+                  <Badge variant="info">{mlStatus?.active_mode || 'General Mode'}</Badge>
+                </div>
+                <CardTitle>Intelligent Solar Management (ML)</CardTitle>
+                <CardDescription>{mlStatus?.shading_window?.note || '5.8 kWp PV · 16 kWh Battery · STH-5KTL-LS-P'}</CardDescription>
               </div>
               <div className="chart-controls">
-                <button
-                  type="button"
-                  className="quiet small-btn"
-                  onClick={() => syncMl7Days(7)}
-                >
-                  📚 Train 7 Days
-                </button>
-                <button
-                  type="button"
-                  className="quiet small-btn"
-                  onClick={() => triggerMlAction('test-trigger', 'Test Trigger')}
-                >
-                  ⚡ Test Trigger
-                </button>
-                <button
-                  type="button"
-                  className="quiet small-btn"
-                  onClick={() => triggerMlAction('train', 'Retrain Model')}
-                >
-                  ↻ Retrain Model ({mlStatus?.sample_count ?? 0}/{mlStatus?.min_train_samples ?? 10})
-                </button>
+                <Button size="sm" onClick={() => syncMl7Days(7)}>📚 Train 7 Days</Button>
+                <Button size="sm" onClick={() => triggerMlAction('test-trigger', 'Test Trigger')}>⚡ Test Trigger</Button>
+                <Button size="sm" onClick={() => triggerMlAction('train', 'Retrain Model')}>
+                  ↻ Retrain ({mlStatus?.sample_count ?? 0})
+                </Button>
               </div>
-            </div>
-            {mlMessage && <p className="muted" style={{ marginTop: 8 }}>{mlMessage}</p>}
-            {mlStatus?.soc_verification && (
-              <div className="detail-grid" style={{ marginTop: 14 }}>
-                <div>
-                  <span>Reported vs Calculated SOC</span>
-                  <strong>
-                    {mlStatus.soc_verification.reported_soc_pct}% / {mlStatus.soc_verification.calculated_soc_pct}%
-                  </strong>
-                  <small>
-                    {mlStatus.soc_verification.soc_status} (Δ {mlStatus.soc_verification.soc_error_pct}%)
-                  </small>
+            </CardHeader>
+            <CardContent>
+              {mlMessage && <p className="muted" style={{ marginBottom: 12 }}>{mlMessage}</p>}
+              {mlStatus?.soc_verification && (
+                <div className="ml-grid">
+                  <div className="stat-tile">
+                    <span>Reported vs Calculated SOC</span>
+                    <strong>{mlStatus.soc_verification.reported_soc_pct}% / {mlStatus.soc_verification.calculated_soc_pct}%</strong>
+                    <small>{mlStatus.soc_verification.soc_status} (Δ {mlStatus.soc_verification.soc_error_pct}%)</small>
+                  </div>
+                  <div className="stat-tile">
+                    <span>DOD Floor</span>
+                    <strong>{mlStatus.soc_verification.dod_floor_pct}% min</strong>
+                    <small>{mlStatus.mode_check?.dod_pct ?? 80}% DOD limit</small>
+                  </div>
+                  <div className="stat-tile">
+                    <span>True Charging / Discharging</span>
+                    <strong>{mlStatus.soc_verification.true_charging_kwh} / {mlStatus.soc_verification.true_discharging_kwh} kWh</strong>
+                    <small>Portal swap corrected</small>
+                  </div>
+                  <div className="stat-tile">
+                    <span>Mode Compliance & ML</span>
+                    <strong>{mlStatus.mode_check?.compliant ? 'Compliant' : 'Warning'}</strong>
+                    <small>
+                      {mlStatus.model_trained
+                        ? `ML: ${mlStatus.ml_prediction?.predicted_mode || 'Trained'} (${Math.round((mlStatus.ml_prediction?.mode_confidence || 0) * 100)}%)`
+                        : 'Collecting samples'}
+                    </small>
+                  </div>
+                  {mlStatus?.insights && (
+                    <>
+                      <div className="stat-tile">
+                        <span>Battery Runtime to DOD</span>
+                        <strong>{mlStatus.insights.hours_to_dod !== null ? `${mlStatus.insights.hours_to_dod} hrs` : 'Charging / Idle'}</strong>
+                        <small>{mlStatus.insights.usable_kwh_remaining} kWh usable</small>
+                      </div>
+                      <div className="stat-tile">
+                        <span>Self-Sufficiency & Forecast</span>
+                        <strong>{mlStatus.insights.self_sufficiency_pct !== null ? `${mlStatus.insights.self_sufficiency_pct}%` : '—'}</strong>
+                        <small>Exp PV {mlStatus.ml_prediction?.expected_pv_kw ?? '—'} kW · Load {mlStatus.ml_prediction?.expected_load_kw ?? '—'} kW</small>
+                      </div>
+                    </>
+                  )}
                 </div>
-                <div>
-                  <span>DOD Floor</span>
-                  <strong>{mlStatus.soc_verification.dod_floor_pct}% min</strong>
-                  <small>{mlStatus.mode_check?.dod_pct ?? 80}% DOD limit</small>
+              )}
+              {mlStatus?.insights?.recommendations?.length > 0 && (
+                <div className="rec-list">
+                  {mlStatus.insights.recommendations.map((rec, i) => (
+                    <small key={i}>• {rec}</small>
+                  ))}
                 </div>
-                <div>
-                  <span>True Charging / Discharging</span>
-                  <strong>
-                    {mlStatus.soc_verification.true_charging_kwh} / {mlStatus.soc_verification.true_discharging_kwh} kWh
-                  </strong>
-                  <small>Portal swap corrected</small>
-                </div>
-                <div>
-                  <span>Mode Compliance & ML</span>
-                  <strong>{mlStatus.mode_check?.compliant ? 'Compliant' : 'Warning'}</strong>
-                  <small>
-                    {mlStatus.model_trained
-                      ? `ML: ${mlStatus.ml_prediction?.predicted_mode || 'Trained'} (${Math.round((mlStatus.ml_prediction?.mode_confidence || 0) * 100)}%)`
-                      : 'Collecting samples'}
-                  </small>
-                </div>
-                {mlStatus?.insights && (
+              )}
+
+              <div style={{ marginTop: 18, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
+                {pvForecast?.model_trained ? (
                   <>
-                    <div>
-                      <span>Battery Runtime to DOD</span>
-                      <strong>
-                        {mlStatus.insights.hours_to_dod !== null && mlStatus.insights.hours_to_dod !== undefined
-                          ? `${mlStatus.insights.hours_to_dod} hrs`
-                          : 'Charging / Idle'}
-                      </strong>
-                      <small>{mlStatus.insights.usable_kwh_remaining} kWh usable above DOD</small>
+                    <div className="ml-grid" style={{ marginBottom: 14 }}>
+                      <div className="stat-tile">
+                        <span>Today Predicted PV</span>
+                        <strong>{pvForecast.today_predicted_kwh ?? '—'} kWh</strong>
+                        <small>{pvForecast.today_date || 'Today'}</small>
+                      </div>
+                      <div className="stat-tile">
+                        <span>Tomorrow Predicted PV</span>
+                        <strong>{pvForecast.tomorrow_predicted_kwh ?? '—'} kWh</strong>
+                        <small>{pvForecast.tomorrow_date || 'Tomorrow'}</small>
+                      </div>
+                      <div className="stat-tile">
+                        <span>Hourly Weather+PV Model</span>
+                        <strong>
+                          {pvForecast.accuracy_pct !== null && pvForecast.accuracy_pct !== undefined
+                            ? `${pvForecast.accuracy_pct}% acc`
+                            : `${pvForecast.hourly_sample_count ?? 0} hrs`}
+                        </strong>
+                        <small>
+                          {pvForecast.training_days ?? 0}d ({pvForecast.hourly_sample_count ?? 0} hrs) · MAE {pvForecast.mae_kw ?? '—'} kW · Cal ×{pvForecast.calibration_factor ?? 1}
+                        </small>
+                      </div>
                     </div>
-                    <div>
-                      <span>Self-Sufficiency & Forecast</span>
-                      <strong>
-                        {mlStatus.insights.self_sufficiency_pct !== null && mlStatus.insights.self_sufficiency_pct !== undefined
-                          ? `${mlStatus.insights.self_sufficiency_pct}%`
-                          : '—'}
-                      </strong>
-                      <small>
-                        {mlStatus.ml_prediction?.expected_pv_kw !== null && mlStatus.ml_prediction?.expected_pv_kw !== undefined
-                          ? `Exp PV ${mlStatus.ml_prediction.expected_pv_kw} kW · Load ${mlStatus.ml_prediction.expected_load_kw ?? '—'} kW`
-                          : 'Training baseline...'}
-                      </small>
-                    </div>
+                    {pvForecast.unavailable_reason && (
+                      <p className="muted" style={{ marginBottom: 10 }}>
+                        ⚠ Forecast note: {pvForecast.unavailable_reason}
+                      </p>
+                    )}
+                    {pvForecast.today_hourly?.length > 0 && (
+                      <InteractiveChart
+                        curve={(pvForecast.today_hourly || []).map((pt, idx) => ({
+                          dateStamp: `${String(pt.hour).padStart(2, '0')}:00`,
+                          todayKw: pt.predicted_pv_kw,
+                          tomorrowKw: pvForecast.tomorrow_hourly?.[idx]?.predicted_pv_kw ?? null,
+                        }))}
+                        seriesDefs={[
+                          { key: 'todayKw', label: 'Today Predicted PV', unit: 'kW', color: '#f59e0b' },
+                          { key: 'tomorrowKw', label: 'Tomorrow Predicted PV', unit: 'kW', color: '#10b981' },
+                        ]}
+                        mode="line"
+                        period="day"
+                      />
+                    )}
                   </>
-                )}
-                {mlStatus?.weather_pv_check && (
-                  <div>
-                    <span>WeatherAPI ({mlStatus.weather_pv_check.location})</span>
-                    <strong>
-                      {mlStatus.weather_pv_check.pv_health} · {mlStatus.weather_pv_check.temp_c}°C
-                    </strong>
-                    <small>
-                      {mlStatus.weather_pv_check.condition} · Cloud {mlStatus.weather_pv_check.cloud_pct}% · Rain {mlStatus.weather_pv_check.precip_mm} mm · Exp PV {mlStatus.weather_pv_check.weather_expected_pv_w} W
-                    </small>
+                ) : (
+                  <div className="alert-banner">
+                    <span>
+                      <strong>PV Forecast Unavailable:</strong>{' '}
+                      {pvForecast?.unavailable_reason || 'Model not trained yet — click Train 7 Days to load Weather+PV history.'}
+                    </span>
+                    <Button size="sm" onClick={() => syncMl7Days(7)}>📚 Train 7 Days</Button>
                   </div>
                 )}
               </div>
-            )}
-            {mlStatus?.insights?.recommendations?.length > 0 && (
-              <div style={{ marginTop: 12, display: 'grid', gap: 6 }}>
-                {mlStatus.insights.recommendations.map((rec, i) => (
-                  <small key={i} style={{ color: '#9ee6cf' }}>• {rec}</small>
-                ))}
-              </div>
-            )}
-            {mlStatus?.mode_counts && Object.keys(mlStatus.mode_counts).length > 0 && (
-              <p className="muted" style={{ marginTop: 10, fontSize: '0.78rem' }}>
-                Learned Mode Distribution ({mlStatus.sample_count} samples):{' '}
-                {Object.entries(mlStatus.mode_counts).map(([m, c]) => `${m}: ${c}`).join(' · ')}
-              </p>
-            )}
-          </section>
+            </CardContent>
+          </Card>
 
-          {weather && (
-            <section className="weather-card">
-              <div className="weather-now">
-                <span className="eyebrow">LOCAL WEATHER</span>
-                <h3>
-                  {weather.current?.weather || 'Weather'} · {weather.current?.temp ?? '—'}°C
-                </h3>
-                <p className="muted">
-                  Humidity {weather.current?.humidity ?? '—'}% · Wind {weather.current?.windSpeed ?? '—'}{' '}
-                  {weather.current?.windDir || ''}
-                </p>
-              </div>
-              <div className="weather-forecast">
-                {(weather.daily || []).slice(0, 4).map((day, idx) => (
-                  <div className="forecast-day" key={day.date || idx}>
-                    <span>{day.date || `Day ${idx + 1}`}</span>
-                    <b>{day.weather || day.textDay || '—'}</b>
-                    <small>
-                      {day.tempMin ?? '—'}° / {day.tempMax ?? '—'}°C
-                    </small>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          <section className="chart-section">
-            <div className="chart-header">
+          {/* Power & Energy History Chart */}
+          <Card>
+            <CardHeader>
               <div>
-                <h2>Power & Energy History</h2>
-                <p>
+                <CardTitle>Power & Energy History</CardTitle>
+                <CardDescription>
                   {period === 'day'
                     ? '10-minute PV, Load, Battery, Grid & SOC telemetry.'
                     : 'PV Production, Grid Feed-in, Purchased, Battery & Load energy.'}
-                </p>
+                </CardDescription>
               </div>
               <div className="chart-controls">
-                <div className="periods">
-                  {Object.entries(periodNames).map(([key, label]) => (
-                    <button
-                      type="button"
+                <TabsList>
+                  {['day', 'month', 'year', 'total'].map((key) => (
+                    <TabsTrigger
                       key={key}
-                      className={period === key ? 'selected' : ''}
-                      onClick={() => handlePeriodChange(key)}
+                      active={period === key}
+                      onClick={() => {
+                        setPeriod(key)
+                        setChartDate(todayStr(key))
+                      }}
                     >
-                      {label}
-                    </button>
+                      {key[0].toUpperCase() + key.slice(1)}
+                    </TabsTrigger>
                   ))}
-                </div>
+                </TabsList>
 
                 {period !== 'total' && (
                   <div className="date-nav">
-                    <button
-                      type="button"
-                      className="quiet small-btn"
-                      onClick={() => setChartDate((d) => shiftDateStr(period, d, -1))}
-                      title="Previous"
-                    >
-                      ‹
-                    </button>
-                    {period === 'day' && (
-                      <input
-                        type="date"
-                        value={chartDate}
-                        onChange={(e) => setChartDate(e.target.value)}
-                      />
-                    )}
-                    {period === 'month' && (
-                      <input
-                        type="month"
-                        value={chartDate}
-                        onChange={(e) => setChartDate(e.target.value)}
-                      />
-                    )}
-                    {period === 'year' && (
-                      <input
-                        type="number"
-                        min="2015"
-                        max="2099"
-                        value={chartDate}
-                        onChange={(e) => setChartDate(e.target.value)}
-                      />
-                    )}
-                    <button
-                      type="button"
-                      className="quiet small-btn"
-                      onClick={() => setChartDate((d) => shiftDateStr(period, d, 1))}
-                      title="Next"
-                    >
-                      ›
-                    </button>
-                    <button
-                      type="button"
-                      className="quiet small-btn"
-                      onClick={() => setChartDate(todayStr(period))}
-                    >
-                      Today
-                    </button>
+                    <Button size="sm" onClick={() => setChartDate((d) => shiftDateStr(period, d, -1))}>‹</Button>
+                    {period === 'day' && <input type="date" value={chartDate} onChange={(e) => setChartDate(e.target.value)} />}
+                    {period === 'month' && <input type="month" value={chartDate} onChange={(e) => setChartDate(e.target.value)} />}
+                    {period === 'year' && <input type="number" min="2015" max="2099" value={chartDate} onChange={(e) => setChartDate(e.target.value)} />}
+                    <Button size="sm" onClick={() => setChartDate((d) => shiftDateStr(period, d, 1))}>›</Button>
+                    <Button size="sm" onClick={() => setChartDate(todayStr(period))}>Today</Button>
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  className="quiet small-btn"
+                <Button
+                  size="sm"
                   disabled={!overviewCurve.length}
-                  onClick={() =>
-                    downloadCsv(`sunways-${period}-${chartDate || 'total'}.csv`, overviewCurve)
-                  }
+                  onClick={() => downloadCsv(`sunways-${period}-${chartDate || 'total'}.csv`, overviewCurve)}
                 >
-                  ↓ Export CSV
-                </button>
+                  ↓ CSV
+                </Button>
               </div>
-            </div>
+            </CardHeader>
+            <CardContent>
+              <InteractiveChart
+                curve={overviewCurve}
+                seriesDefs={overviewSeries}
+                mode={period === 'day' ? 'line' : 'bar'}
+                period={period}
+              />
+            </CardContent>
+          </Card>
 
-            <InteractiveChart
-              curve={overviewCurve}
-              seriesDefs={overviewSeries}
-              mode={period === 'day' ? 'line' : 'bar'}
-              period={period}
-            />
-          </section>
-
-          <details className="raw-card">
-            <summary>Raw portal data</summary>
-            <pre>{JSON.stringify({ live: rawData, chart: chartRaw, weather }, null, 2)}</pre>
-          </details>
-        </section>
+          <Card className="raw-card">
+            <details>
+              <summary>Raw Portal & Weather Data</summary>
+              <pre>{JSON.stringify({ live: rawData, chart: chartRaw, weatherApi, sunwaysWeather }, null, 2)}</pre>
+            </details>
+          </Card>
+        </div>
       ) : (
-        <section className="dashboard">
-          <section className="hero">
+        <div className="dashboard">
+          <div className="hero-row">
             <div>
-              <p className="eyebrow">DEVICE TELEMETRY</p>
+              <Badge variant="info">INVERTER TELEMETRY</Badge>
               <h1>{selectedDevice?.deviceName || 'Inverter'}</h1>
-              <p className="muted">
-                SN: {selectedDevice?.deviceSn || '—'} · Model: {selectedDevice?.modeltype || '—'} ·{' '}
-                {selectedDevice?.communicationmodeDesc || ''}
-              </p>
+              <p className="muted">SN: {selectedDevice?.deviceSn || '—'} · Model: {selectedDevice?.modeltype || '—'}</p>
             </div>
-            <div className="device-controls">
+            <div className="chart-controls">
               {devices.length > 1 && (
-                <select
-                  value={selectedDeviceId}
-                  onChange={(e) => setSelectedDeviceId(e.target.value)}
-                >
+                <select value={selectedDeviceId} onChange={(e) => setSelectedDeviceId(e.target.value)}>
                   {devices.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.deviceName} ({d.deviceSn})
-                    </option>
+                    <option key={d.id} value={d.id}>{d.deviceName} ({d.deviceSn})</option>
                   ))}
                 </select>
               )}
-              <div className="periods">
-                <button
-                  type="button"
-                  className={deviceSubTab === 'realtime' ? 'selected' : ''}
-                  onClick={() => setDeviceSubTab('realtime')}
-                >
-                  Real-time Info
-                </button>
-                <button
-                  type="button"
-                  className={deviceSubTab === 'history' ? 'selected' : ''}
-                  onClick={() => setDeviceSubTab('history')}
-                >
-                  Historical Info
-                </button>
-              </div>
+              <TabsList>
+                <TabsTrigger active={deviceSubTab === 'realtime'} onClick={() => setDeviceSubTab('realtime')}>Real-time Info</TabsTrigger>
+                <TabsTrigger active={deviceSubTab === 'history'} onClick={() => setDeviceSubTab('history')}>Historical Info</TabsTrigger>
+              </TabsList>
             </div>
-          </section>
+          </div>
 
           {deviceSubTab === 'realtime' ? (
             <>
-              <div className="metric-grid">
-                <article className="metric-card">
-                  <span>PV Power</span>
-                  <strong>{format(deviceInfo?.ppvInput ?? live?.pac, 'W')}</strong>
-                </article>
-                <article className="metric-card">
-                  <span>E-today</span>
-                  <strong>{format(deviceInfo?.eday ?? live?.eDay, 'kWh')}</strong>
-                </article>
-                <article className="metric-card">
-                  <span>E-total</span>
-                  <strong>
-                    {format(
-                      deviceInfo?.cumulative?.etotal ?? deviceInfo?.etotal ?? live?.eTotal,
-                      deviceInfo?.cumulative?.etotalUnit || 'kWh',
-                    )}
-                  </strong>
-                </article>
-                <article className="metric-card">
-                  <span>Battery SOC / SOH</span>
-                  <strong>
-                    {format(deviceInfo?.soc ?? live?.soc, '%')} / {format(deviceInfo?.soh, '%')}
-                  </strong>
-                </article>
+              <div className="kpi-grid">
+                <Card className="kpi-card"><div className="kpi-top"><span>PV Power</span></div><div className="kpi-value">{format(deviceInfo?.ppvInput ?? live?.pac, 'W')}</div></Card>
+                <Card className="kpi-card"><div className="kpi-top"><span>E-today</span></div><div className="kpi-value">{format(deviceInfo?.eday ?? live?.eDay, 'kWh')}</div></Card>
+                <Card className="kpi-card"><div className="kpi-top"><span>E-total</span></div><div className="kpi-value">{format(deviceInfo?.cumulative?.etotal ?? deviceInfo?.etotal ?? live?.eTotal, deviceInfo?.cumulative?.etotalUnit || 'kWh')}</div></Card>
+                <Card className="kpi-card"><div className="kpi-top"><span>Battery SOC / SOH</span></div><div className="kpi-value">{format(deviceInfo?.soc ?? live?.soc, '%')} / {format(deviceInfo?.soh, '%')}</div></Card>
               </div>
-
-              <section className="info-panel">
-                <h3>Device & Inverter Details</h3>
-                <div className="detail-grid">
-                  <div>
-                    <span>Device Name</span>
-                    <strong>{deviceInfo?.deviceName || selectedDevice?.deviceName || '—'}</strong>
+              <Card>
+                <CardHeader><CardTitle>Device & Inverter Details</CardTitle></CardHeader>
+                <CardContent>
+                  <div className="ml-grid">
+                    <div className="stat-tile"><span>Device Name</span><strong>{deviceInfo?.deviceName || selectedDevice?.deviceName || '—'}</strong></div>
+                    <div className="stat-tile"><span>Serial Number</span><strong>{deviceInfo?.deviceSn || selectedDevice?.deviceSn || '—'}</strong></div>
+                    <div className="stat-tile"><span>Check Code</span><strong>{deviceInfo?.deviceCheckCode || selectedDevice?.deviceCheckCode || '—'}</strong></div>
+                    <div className="stat-tile"><span>Operation Mode</span><strong>{deviceInfo?.hybirdWorkModeStr || deviceInfo?.hybirdWorkMode || '—'}</strong></div>
+                    <div className="stat-tile"><span>Battery Type</span><strong>{deviceInfo?.batteryTypeCodeStr || '—'}</strong></div>
+                    <div className="stat-tile"><span>Battery V / I</span><strong>{format(deviceInfo?.batteryV, 'V')} / {format(deviceInfo?.batteryI, 'A')}</strong></div>
+                    <div className="stat-tile"><span>Inverter / Batt Temp</span><strong>{format(deviceInfo?.temperature1, '°C')} / {format(deviceInfo?.bmsPackTemperature, '°C')}</strong></div>
                   </div>
-                  <div>
-                    <span>Serial Number</span>
-                    <strong>{deviceInfo?.deviceSn || selectedDevice?.deviceSn || '—'}</strong>
-                  </div>
-                  <div>
-                    <span>Check Code</span>
-                    <strong>{deviceInfo?.deviceCheckCode || selectedDevice?.deviceCheckCode || '—'}</strong>
-                  </div>
-                  <div>
-                    <span>Model</span>
-                    <strong>{deviceInfo?.modeltype || selectedDevice?.modeltype || '—'}</strong>
-                  </div>
-                  <div>
-                    <span>Operation Mode</span>
-                    <strong>{deviceInfo?.hybirdWorkModeStr || deviceInfo?.hybirdWorkMode || '—'}</strong>
-                  </div>
-                  <div>
-                    <span>Battery Type</span>
-                    <strong>{deviceInfo?.batteryTypeCodeStr || '—'}</strong>
-                  </div>
-                  <div>
-                    <span>Battery V / I</span>
-                    <strong>
-                      {format(deviceInfo?.batteryV, 'V')} / {format(deviceInfo?.batteryI, 'A')}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>Inverter / Battery Temp</span>
-                    <strong>
-                      {format(deviceInfo?.temperature1, '°C')} /{' '}
-                      {format(deviceInfo?.bmsPackTemperature, '°C')}
-                    </strong>
-                  </div>
-                </div>
-              </section>
+                </CardContent>
+              </Card>
             </>
           ) : (
-            <section className="chart-section">
-              <div className="chart-header">
+            <Card>
+              <CardHeader>
                 <div>
-                  <h2>{activeDeviceGroup.label}</h2>
-                  <p>Device historical curves from Sunways telemetry API.</p>
+                  <CardTitle>{activeDeviceGroup.label}</CardTitle>
+                  <CardDescription>Device historical telemetry curves.</CardDescription>
                 </div>
                 <div className="chart-controls">
-                  <div className="periods">
+                  <TabsList>
                     {DEVICE_METRIC_GROUPS.map((g) => (
-                      <button
-                        type="button"
-                        key={g.id}
-                        className={deviceMetricGroup === g.id ? 'selected' : ''}
-                        onClick={() => setDeviceMetricGroup(g.id)}
-                      >
+                      <TabsTrigger key={g.id} active={deviceMetricGroup === g.id} onClick={() => setDeviceMetricGroup(g.id)}>
                         {g.label}
-                      </button>
+                      </TabsTrigger>
                     ))}
-                  </div>
+                  </TabsList>
                   <div className="date-nav">
-                    <button
-                      type="button"
-                      className="quiet small-btn"
-                      onClick={() =>
-                        setDeviceDate((d) => shiftDateStr(activeDeviceGroup.period, d, -1))
-                      }
-                    >
-                      ‹
-                    </button>
+                    <Button size="sm" onClick={() => setDeviceDate((d) => shiftDateStr(activeDeviceGroup.period, d, -1))}>‹</Button>
                     <input
                       type={activeDeviceGroup.period === 'month' ? 'month' : 'date'}
-                      value={
-                        activeDeviceGroup.period === 'month' ? deviceDate.slice(0, 7) : deviceDate
-                      }
+                      value={activeDeviceGroup.period === 'month' ? deviceDate.slice(0, 7) : deviceDate}
                       onChange={(e) => setDeviceDate(e.target.value)}
                     />
-                    <button
-                      type="button"
-                      className="quiet small-btn"
-                      onClick={() =>
-                        setDeviceDate((d) => shiftDateStr(activeDeviceGroup.period, d, 1))
-                      }
-                    >
-                      ›
-                    </button>
+                    <Button size="sm" onClick={() => setDeviceDate((d) => shiftDateStr(activeDeviceGroup.period, d, 1))}>›</Button>
                   </div>
-                  <button
-                    type="button"
-                    className="quiet small-btn"
-                    disabled={!deviceChart?.curve?.length}
-                    onClick={() =>
-                      downloadCsv(
-                        `sunways-device-${deviceMetricGroup}-${deviceDate}.csv`,
-                        deviceChart?.curve || [],
-                      )
-                    }
-                  >
-                    ↓ Export CSV
-                  </button>
                 </div>
-              </div>
-
-              <InteractiveChart
-                curve={deviceChart?.curve || []}
-                seriesDefs={activeDeviceGroup.series}
-                mode={activeDeviceGroup.period === 'month' ? 'bar' : 'line'}
-                period={activeDeviceGroup.period}
-              />
-            </section>
+              </CardHeader>
+              <CardContent>
+                <InteractiveChart
+                  curve={deviceChart?.curve || []}
+                  seriesDefs={activeDeviceGroup.series}
+                  mode={activeDeviceGroup.period === 'month' ? 'bar' : 'line'}
+                  period={activeDeviceGroup.period}
+                />
+              </CardContent>
+            </Card>
           )}
-
-          <details className="raw-card">
-            <summary>Raw device data</summary>
-            <pre>{JSON.stringify({ devices, deviceInfo, deviceChart }, null, 2)}</pre>
-          </details>
-        </section>
+        </div>
       )}
     </main>
   )

@@ -16,6 +16,7 @@ from intelligence import (
     MIN_TRAIN_SAMPLES,
     MODE_IDS,
     PV_CAPACITY_KW,
+    HourlyPVForecaster,
     MLState,
     calculate_and_verify_soc,
     compute_smart_insights,
@@ -25,9 +26,10 @@ from intelligence import (
     infer_mode_from_power_flow,
 )
 
-app = FastAPI(title="Sunways Solar ML & Intelligence", version="1.1.0")
+app = FastAPI(title="Sunways Solar ML & Intelligence", version="1.2.0")
 DATA_DIR = Path("/tmp/solar-ml-data") if os.environ.get("VERCEL") else Path(__file__).resolve().parent / "data"
 ml_state = MLState.load(DATA_DIR)
+pv_forecaster = HourlyPVForecaster.load(DATA_DIR)
 latest_report: dict[str, Any] = {
     "status": "WAITING_FOR_DATA",
     "inverter_model": INVERTER_MODEL,
@@ -62,6 +64,17 @@ class BackfillPayload(BaseModel):
     timezone: str = "Asia/Colombo"
     points: list[dict[str, Any]] = Field(default_factory=list)
     autoTrain: bool = True
+
+
+class PVTrainPayload(BaseModel):
+    samples: list[dict[str, Any]] = Field(default_factory=list)
+    forecast_hours: list[dict[str, Any]] = Field(default_factory=list)
+    today_actual_hours: dict[int, float] | None = None
+
+
+class PVPredictPayload(BaseModel):
+    forecast_hours: list[dict[str, Any]] = Field(default_factory=list)
+    today_actual_hours: dict[int, float] | None = None
 
 
 def mode_is_ongrid(raw_mode: str) -> bool:
@@ -241,6 +254,29 @@ def train() -> dict[str, Any]:
         return res
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
+
+
+@app.post("/pv-forecast/train")
+def pv_forecast_train(payload: PVTrainPayload) -> dict[str, Any]:
+    added = pv_forecaster.append_bulk(payload.samples)
+    train_res = None
+    if len(pv_forecaster.samples) >= 12:
+        train_res = pv_forecaster.train()
+    prediction = (
+        pv_forecaster.predict_hours(payload.forecast_hours, payload.today_actual_hours)
+        if payload.forecast_hours
+        else None
+    )
+    return {
+        "added": added,
+        "trained": train_res,
+        "prediction": prediction,
+    }
+
+
+@app.post("/pv-forecast/predict")
+def pv_forecast_predict(payload: PVPredictPayload) -> dict[str, Any]:
+    return pv_forecaster.predict_hours(payload.forecast_hours, payload.today_actual_hours)
 
 
 @app.post("/test-trigger")
