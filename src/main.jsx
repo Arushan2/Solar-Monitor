@@ -704,6 +704,66 @@ function App() {
   const [mlMessage, setMlMessage] = useState('')
   const [waMessage, setWaMessage] = useState('')
   const [waSending, setWaSending] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState(null)
+  const [showInstallBanner, setShowInstallBanner] = useState(false)
+  const [isIosSafari, setIsIosSafari] = useState(false)
+
+  useEffect(() => {
+    const isInstalled =
+      window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      window.navigator?.standalone === true ||
+      window.localStorage.getItem('solar_monitor_pwa_installed') === '1'
+    if (isInstalled) return undefined
+
+    const alreadyPrompted = window.localStorage.getItem('solar_monitor_pwa_prompted') === '1'
+    if (alreadyPrompted) return undefined
+
+    const ua = window.navigator.userAgent || ''
+    const ios = /iphone|ipad|ipod/i.test(ua) && /safari/i.test(ua) && !/crios|fxios/i.test(ua)
+    if (ios) {
+      setIsIosSafari(true)
+      setShowInstallBanner(true)
+    }
+
+    const onBeforeInstall = (e) => {
+      e.preventDefault()
+      setInstallPrompt(e)
+      setShowInstallBanner(true)
+    }
+    const onInstalled = () => {
+      window.localStorage.setItem('solar_monitor_pwa_installed', '1')
+      window.localStorage.setItem('solar_monitor_pwa_prompted', '1')
+      setShowInstallBanner(false)
+      setInstallPrompt(null)
+    }
+
+    window.addEventListener('beforeinstallprompt', onBeforeInstall)
+    window.addEventListener('appinstalled', onInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall)
+      window.removeEventListener('appinstalled', onInstalled)
+    }
+  }, [])
+
+  const handleInstallApp = async () => {
+    window.localStorage.setItem('solar_monitor_pwa_prompted', '1')
+    if (!installPrompt) {
+      setShowInstallBanner(false)
+      return
+    }
+    installPrompt.prompt()
+    const choice = await installPrompt.userChoice.catch(() => null)
+    if (choice?.outcome === 'accepted') {
+      window.localStorage.setItem('solar_monitor_pwa_installed', '1')
+    }
+    setInstallPrompt(null)
+    setShowInstallBanner(false)
+  }
+
+  const dismissInstallBanner = () => {
+    window.localStorage.setItem('solar_monitor_pwa_prompted', '1')
+    setShowInstallBanner(false)
+  }
 
   const live = overview?.data ?? overview
 
@@ -1125,6 +1185,32 @@ function App() {
           </div>
         )}
       </header>
+
+      {showInstallBanner && (
+        <div className="alert-banner" style={{ marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <img src="/icon.svg" alt="" width="28" height="28" style={{ borderRadius: 6 }} />
+            <div>
+              <strong>Install Solar Monitor</strong>
+              <p className="muted" style={{ fontSize: '0.78rem' }}>
+                {isIosSafari
+                  ? 'Tap Share → "Add to Home Screen" to install Solar Monitor as an app.'
+                  : 'Install Solar Monitor for quick desktop & mobile access.'}
+              </p>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {!isIosSafari && (
+              <Button variant="primary" size="sm" onClick={handleInstallApp}>
+                Install App
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={dismissInstallBanner}>
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
 
       {!authenticated ? (
         <Card className="login-card">
@@ -1645,6 +1731,12 @@ function App() {
       )}
     </main>
   )
+}
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {})
+  })
 }
 
 createRoot(document.getElementById('root')).render(<App />)

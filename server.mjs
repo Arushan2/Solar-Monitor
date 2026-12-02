@@ -599,9 +599,15 @@ function serveFile(request, response) {
   const target = normalize(join(process.cwd(), 'dist', requested))
   if (!target.startsWith(join(process.cwd(), 'dist')) || !existsSync(target)) return serveIndex(response)
   const contentType =
-    { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }[
-    extname(target)
-    ] || 'application/octet-stream'
+    {
+      '.html': 'text/html',
+      '.js': 'text/javascript',
+      '.css': 'text/css',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.webmanifest': 'application/manifest+json',
+      '.json': 'application/json',
+    }[extname(target)] || 'application/octet-stream'
   response.writeHead(200, { 'Content-Type': contentType })
   createReadStream(target).pipe(response)
 }
