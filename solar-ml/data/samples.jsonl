@@ -1642,3 +1642,4 @@
 {"timestamp": "2026-12-02T05:51:00.409Z", "hour_float": 11.35, "is_full_sun": true, "pv_kw": 0.062, "load_kw": 0.059, "batt_kw": 0.048, "grid_kw": 0.963, "soc_pct": 21.0, "mode_id": 0}
 {"timestamp": "2026-12-02T05:51:59.960Z", "hour_float": 11.35, "is_full_sun": true, "pv_kw": 0.081, "load_kw": 0.062, "batt_kw": 0.055, "grid_kw": 0.936, "soc_pct": 21.0, "mode_id": 0}
 {"timestamp": "2026-12-02T05:53:00.506Z", "hour_float": 11.38, "is_full_sun": true, "pv_kw": 0.085, "load_kw": 0.056, "batt_kw": 0.047, "grid_kw": 0.936, "soc_pct": 21.0, "mode_id": 0}
+{"timestamp": "2026-12-02T05:54:00.389Z", "hour_float": 11.4, "is_full_sun": true, "pv_kw": 0.072, "load_kw": 0.066, "batt_kw": 0.059, "grid_kw": 0.954, "soc_pct": 21.0, "mode_id": 0}
