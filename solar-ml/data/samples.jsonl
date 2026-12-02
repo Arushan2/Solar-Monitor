@@ -1643,3 +1643,11 @@
 {"timestamp": "2026-12-02T05:51:59.960Z", "hour_float": 11.35, "is_full_sun": true, "pv_kw": 0.081, "load_kw": 0.062, "batt_kw": 0.055, "grid_kw": 0.936, "soc_pct": 21.0, "mode_id": 0}
 {"timestamp": "2026-12-02T05:53:00.506Z", "hour_float": 11.38, "is_full_sun": true, "pv_kw": 0.085, "load_kw": 0.056, "batt_kw": 0.047, "grid_kw": 0.936, "soc_pct": 21.0, "mode_id": 0}
 {"timestamp": "2026-12-02T05:54:00.389Z", "hour_float": 11.4, "is_full_sun": true, "pv_kw": 0.072, "load_kw": 0.066, "batt_kw": 0.059, "grid_kw": 0.954, "soc_pct": 21.0, "mode_id": 0}
+{"timestamp": "2026-12-02T05:55:00.761Z", "hour_float": 11.42, "is_full_sun": true, "pv_kw": 0.045, "load_kw": 0.076, "batt_kw": 0.055, "grid_kw": 0.001, "soc_pct": 21.0, "mode_id": 0}
+{"timestamp": "2026-12-02T05:56:00.038Z", "hour_float": 11.43, "is_full_sun": true, "pv_kw": 0.041, "load_kw": 0.0, "batt_kw": 0.066, "grid_kw": 0.657, "soc_pct": 21.0, "mode_id": 0}
+{"timestamp": "2026-12-02T05:57:00.366Z", "hour_float": 11.45, "is_full_sun": true, "pv_kw": 0.038, "load_kw": 0.087, "batt_kw": 0.058, "grid_kw": 0.666, "soc_pct": 21.0, "mode_id": 0}
+{"timestamp": "2026-12-02T05:58:00.699Z", "hour_float": 11.47, "is_full_sun": true, "pv_kw": 0.039, "load_kw": 0.066, "batt_kw": 0.055, "grid_kw": 0.594, "soc_pct": 21.0, "mode_id": 0}
+{"timestamp": "2026-12-02T05:59:00.881Z", "hour_float": 11.48, "is_full_sun": true, "pv_kw": 0.064, "load_kw": 0.076, "batt_kw": 0.058, "grid_kw": 0.567, "soc_pct": 21.0, "mode_id": 0}
+{"timestamp": "2026-12-02T06:00:00.545Z", "hour_float": 11.5, "is_full_sun": true, "pv_kw": 0.106, "load_kw": 0.075, "batt_kw": 0.055, "grid_kw": 0.531, "soc_pct": 21.0, "mode_id": 0}
+{"timestamp": "2026-12-02T06:01:00.428Z", "hour_float": 11.52, "is_full_sun": true, "pv_kw": 0.218, "load_kw": 0.06, "batt_kw": 0.058, "grid_kw": 0.396, "soc_pct": 21.0, "mode_id": 0}
+{"timestamp": "2026-12-02T06:02:00.498Z", "hour_float": 11.53, "is_full_sun": true, "pv_kw": 0.283, "load_kw": 0.055, "batt_kw": 0.054, "grid_kw": 0.333, "soc_pct": 21.0, "mode_id": 0}

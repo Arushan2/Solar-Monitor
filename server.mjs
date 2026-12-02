@@ -167,10 +167,12 @@ function json(response, status, body) {
 }
 
 async function requestBody(request) {
+  if (request.body && typeof request.body === 'object') return request.body
+  if (typeof request.body === 'string') return request.body ? JSON.parse(request.body) : {}
   let text = ''
   for await (const chunk of request) {
     text += chunk
-    if (text.length > 32_768) throw new Error('Request body too large')
+    if (text.length > 262_144) throw new Error('Request body too large')
   }
   return text ? JSON.parse(text) : {}
 }
@@ -735,14 +737,23 @@ async function handler(request, response) {
         return json(response, 403, { message: 'WhatsApp webhook verification failed.' })
       }
       if (request.method === 'POST') {
-        const body = await requestBody(request).catch(() => ({}))
-        const msg = body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]
+        const body = await requestBody(request).catch((err) => {
+          console.error('[whatsapp webhook body error]', err.message)
+          return {}
+        })
+        const value = body?.entry?.[0]?.changes?.[0]?.value
+        const msg = value?.messages?.[0]
         const from = msg?.from
-        const text = String(msg?.text?.body || '').trim().toLowerCase()
+        const text = String(msg?.text?.body || msg?.button?.text || '').trim().toLowerCase()
+        console.log('[whatsapp webhook]', { hasMsg: Boolean(msg), from, text })
         if (from && text) {
           const activeSession = await resolveActiveSession(session).catch(() => null)
           const replyText = await handleWhatsAppCommand(text, activeSession, request)
-          if (replyText) await sendWhatsAppText(from, replyText).catch(() => null)
+          if (replyText) {
+            await sendWhatsAppText(from, replyText).catch((err) =>
+              console.error('[whatsapp reply error]', err.message),
+            )
+          }
         }
         return json(response, 200, { ok: true })
       }
