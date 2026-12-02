@@ -797,7 +797,6 @@ class HourlyPVForecaster:
                 "tomorrow_predicted_kwh": None,
                 "today_hourly": [],
                 "tomorrow_hourly": [],
-                "unavailable_reason": f"Need at least 12 hourly Weather+PV samples to train (have {len(self.samples)}).",
             }
 
         hourly_out = [
@@ -836,12 +835,6 @@ class HourlyPVForecaster:
                     else:
                         h["predicted_pv_kw"] = round(min(INVERTER_MAX_AC_KW, h["predicted_pv_kw"] * calibration_factor), 2)
 
-        reason = None
-        if not forecast_hours:
-            reason = "WeatherAPI 2-day forecast hours unavailable (check WEATHERAPI_KEY)."
-        elif self.accuracy_pct is None:
-            reason = "Need at least 6 daylight hours (clear-sky PV > 0.25 kW) to compute accuracy."
-
         return {
             "model_trained": True,
             "hourly_sample_count": len(self.samples),
@@ -855,6 +848,5 @@ class HourlyPVForecaster:
             "tomorrow_predicted_kwh": round(sum(h["predicted_pv_kw"] for h in tomorrow_hourly), 2),
             "today_hourly": today_hourly,
             "tomorrow_hourly": tomorrow_hourly,
-            "unavailable_reason": reason,
             "last_trained_at": self.last_trained_at,
         }

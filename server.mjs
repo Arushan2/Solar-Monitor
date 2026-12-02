@@ -33,8 +33,58 @@ const WHATSAPP_VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || waCfg.verifyT
 const WHATSAPP_ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN || waCfg.accessToken || ''
 const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID || waCfg.phoneNumberId || ''
 const WHATSAPP_TO = (process.env.WHATSAPP_TO || waCfg.to || '').replace(/[^\d]/g, '')
-const REPORT_HOURS_SLOTS = new Set(['12:00', '17:00', '20:00'])
-let lastReportSlotSent = ''
+const SCHEDULE_FILE = IS_VERCEL
+  ? '/tmp/auto_report_schedule.json'
+  : join(process.cwd(), 'auto_report_schedule.json')
+
+function loadReportSchedule() {
+  let fileCfg = {}
+  try {
+    if (existsSync(SCHEDULE_FILE)) fileCfg = JSON.parse(readFileSync(SCHEDULE_FILE, 'utf8'))
+  } catch {
+    // ignore
+  }
+  const envTimes = process.env.WHATSAPP_SCHEDULE_TIMES
+    ? process.env.WHATSAPP_SCHEDULE_TIMES.split(',').map((s) => s.trim()).filter((t) => /^\d{2}:\d{2}$/.test(t))
+    : null
+  return {
+    enabled: fileCfg.enabled !== undefined ? Boolean(fileCfg.enabled) : true,
+    times: Array.isArray(fileCfg.times)
+      ? fileCfg.times
+      : (envTimes?.length ? envTimes : ['12:00', '17:00', '20:00']),
+    to: (fileCfg.to || WHATSAPP_TO || '').replace(/[^\d]/g, ''),
+    timezone: 'Asia/Colombo',
+    lastSentSlot: fileCfg.lastSentSlot || '',
+    lastSentAt: fileCfg.lastSentAt || null,
+  }
+}
+
+let reportSchedule = loadReportSchedule()
+
+function saveReportSchedule(next) {
+  reportSchedule = { ...reportSchedule, ...next }
+  try {
+    writeFileSync(
+      SCHEDULE_FILE,
+      JSON.stringify(
+        {
+          enabled: reportSchedule.enabled,
+          times: reportSchedule.times,
+          to: reportSchedule.to,
+          timezone: reportSchedule.timezone,
+          lastSentSlot: reportSchedule.lastSentSlot,
+          lastSentAt: reportSchedule.lastSentAt,
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600 },
+    )
+  } catch {
+    // ignore write failure on read-only paths
+  }
+}
+
 let lastMlTrainSlotSent = ''
 
 function loadSessions() {
@@ -404,7 +454,7 @@ function colomboDateParts(date = new Date()) {
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   }).formatToParts(date)
   const get = (t) => parts.find((p) => p.type === t)?.value || ''
   return {
@@ -833,13 +883,85 @@ async function handler(request, response) {
       return json(response, 200, { data: pred })
     }
 
+    if (pathname === '/api/whatsapp/schedule') {
+      if (!session) return json(response, 401, { message: 'Please sign in.' })
+      let cookieSched = null
+      try {
+        if (reqCookies.solar_monitor_wa_schedule) {
+          cookieSched = JSON.parse(Buffer.from(reqCookies.solar_monitor_wa_schedule, 'base64url').toString('utf8'))
+        }
+      } catch {
+        // ignore invalid cookie
+      }
+      if (request.method === 'GET') {
+        const merged = {
+          ...reportSchedule,
+          ...(cookieSched && typeof cookieSched === 'object' ? cookieSched : {}),
+        }
+        return json(response, 200, {
+          ...merged,
+          configured: Boolean(WHATSAPP_ACCESS_TOKEN && WHATSAPP_PHONE_NUMBER_ID && (merged.to || WHATSAPP_TO)),
+        })
+      }
+      if (request.method === 'POST') {
+        const body = await requestBody(request).catch(() => ({}))
+        const cleanTimes = Array.isArray(body.times)
+          ? Array.from(new Set(body.times.map((t) => String(t).trim()).filter((t) => /^\d{2}:\d{2}$/.test(t)))).sort()
+          : reportSchedule.times
+        saveReportSchedule({
+          enabled: body.enabled !== undefined ? Boolean(body.enabled) : reportSchedule.enabled,
+          times: cleanTimes,
+          to: body.to !== undefined ? String(body.to).replace(/[^\d]/g, '') : reportSchedule.to,
+        })
+        const cookieVal = Buffer.from(
+          JSON.stringify({
+            enabled: reportSchedule.enabled,
+            times: reportSchedule.times,
+            to: reportSchedule.to,
+          }),
+          'utf8',
+        ).toString('base64url')
+        setCookie(response, 'solar_monitor_wa_schedule', cookieVal, SESSION_MAX_AGE)
+        return json(response, 200, {
+          ok: true,
+          ...reportSchedule,
+          configured: Boolean(WHATSAPP_ACCESS_TOKEN && WHATSAPP_PHONE_NUMBER_ID && (reportSchedule.to || WHATSAPP_TO)),
+        })
+      }
+    }
+
     if (pathname === '/api/cron/whatsapp' && request.method === 'GET') {
       if (process.env.CRON_SECRET && request.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
         return json(response, 401, { message: 'Unauthorized cron request.' })
       }
+      const checkSchedule = url.searchParams.get('checkSchedule') === '1'
+      if (checkSchedule) {
+        if (!reportSchedule.enabled) {
+          return json(response, 200, { ok: true, skipped: true, reason: 'Auto report is disabled.' })
+        }
+        const sl = colomboDateParts()
+        const curMin = Number(sl.hour) * 60 + Number(sl.minute)
+        const matched = reportSchedule.times.find((t) => {
+          const [hh, mm] = t.split(':').map(Number)
+          const diff = curMin - (hh * 60 + mm)
+          return diff >= 0 && diff <= 4
+        })
+        if (!matched) {
+          return json(response, 200, { ok: true, skipped: true, reason: `No slot matched ${sl.hour}:${sl.minute}` })
+        }
+        const slotKey = `${sl.dateStr} ${matched}`
+        if (slotKey === reportSchedule.lastSentSlot) {
+          return json(response, 200, { ok: true, skipped: true, reason: `Already sent ${slotKey}` })
+        }
+        saveReportSchedule({ lastSentSlot: slotKey, lastSentAt: new Date().toISOString() })
+      } else {
+        const sl = colomboDateParts()
+        saveReportSchedule({ lastSentSlot: `${sl.dateStr} ${sl.hour}:${sl.minute}`, lastSentAt: new Date().toISOString() })
+      }
       const activeSession = await resolveActiveSession(session)
       const text = await buildWhatsAppReport(activeSession, request)
-      const result = await sendWhatsAppText(WHATSAPP_TO, text)
+      const recipient = reportSchedule.to || WHATSAPP_TO
+      const result = await sendWhatsAppText(recipient, text)
       return json(response, 200, { ok: true, result })
     }
 
@@ -849,8 +971,8 @@ async function handler(request, response) {
       return json(response, 200, {
         callbackPath: '/webhook/whatsapp',
         verifyToken: WHATSAPP_VERIFY_TOKEN,
-        schedule: ['12:00', '17:00', '20:00'],
-        configured: Boolean(WHATSAPP_ACCESS_TOKEN && WHATSAPP_PHONE_NUMBER_ID && WHATSAPP_TO),
+        schedule: reportSchedule.times,
+        configured: Boolean(WHATSAPP_ACCESS_TOKEN && WHATSAPP_PHONE_NUMBER_ID && (reportSchedule.to || WHATSAPP_TO)),
         report: text,
       })
     }
@@ -859,8 +981,9 @@ async function handler(request, response) {
       const body = await requestBody(request).catch(() => ({}))
       const activeSession = await resolveActiveSession(session)
       const text = await buildWhatsAppReport(activeSession, request)
-      const recipient = (body?.to || WHATSAPP_TO).replace(/[^\d]/g, '')
+      const recipient = (body?.to || reportSchedule.to || WHATSAPP_TO).replace(/[^\d]/g, '')
       const result = await sendWhatsAppText(recipient, text)
+      saveReportSchedule({ lastSentAt: new Date().toISOString() })
       return json(response, 200, { ok: true, result, report: text })
     }
 
@@ -1435,14 +1558,15 @@ if (!IS_VERCEL) {
       }
     }
 
-    if (!WHATSAPP_ACCESS_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_TO) return
-    if (!REPORT_HOURS_SLOTS.has(hhmm) || slotKey === lastReportSlotSent) return
-    lastReportSlotSent = slotKey
+    const recipient = reportSchedule.to || WHATSAPP_TO
+    if (!reportSchedule.enabled || !WHATSAPP_ACCESS_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !recipient) return
+    if (!reportSchedule.times.includes(hhmm) || slotKey === reportSchedule.lastSentSlot) return
+    saveReportSchedule({ lastSentSlot: slotKey, lastSentAt: new Date().toISOString() })
     try {
       const activeSession = await resolveActiveSession(null)
       const report = await buildWhatsAppReport(activeSession)
-      await sendWhatsAppText(WHATSAPP_TO, report)
-      console.log(`[whatsapp] Sent scheduled ${hhmm} report to ${WHATSAPP_TO}`)
+      await sendWhatsAppText(recipient, report)
+      console.log(`[whatsapp] Sent scheduled ${hhmm} report to ${recipient}`)
     } catch (err) {
       console.error('[whatsapp scheduled error]', err.message)
     }

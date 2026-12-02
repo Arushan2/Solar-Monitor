@@ -2,6 +2,7 @@ node_modules/
 dist/
 .solar-monitor-sessions.json
 .whatsapp.json
+auto_report_schedule.json
 .env
 .env.*
 !.env.example
