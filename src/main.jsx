@@ -580,59 +580,59 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
 
           {mode === 'bar'
             ? curve.map((pt, ptIdx) => {
-              const groupW = (plotW / Math.max(1, curve.length)) * 0.76
-              const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
-              const startX = x(ptIdx) - groupW / 2
-              return activeSeries.map((s, sIdx) => {
-                const val = Number(pt[s.key])
-                if (!Number.isFinite(val)) return null
-                const zeroY = yLeft(0)
-                const valY = yLeft(val)
-                const barH = Math.max(1, Math.abs(zeroY - valY))
-                return (
-                  <rect
-                    key={`${ptIdx}-${s.key}`}
-                    x={startX + sIdx * barW}
-                    y={Math.min(zeroY, valY)}
-                    width={Math.max(1.5, barW - 1)}
-                    height={barH}
-                    rx="3"
-                    fill={s.color}
-                    opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.4}
-                  />
-                )
-              })
-            })
-            : activeSeries.map((s) => {
-              const yFn = s.axis === 'right' ? yRight : yLeft
-              const coords = curve
-                .map((pt, i) => {
-                  const v = Number(pt[s.key])
-                  return Number.isFinite(v) ? [x(i), yFn(v)] : null
+                const groupW = (plotW / Math.max(1, curve.length)) * 0.76
+                const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
+                const startX = x(ptIdx) - groupW / 2
+                return activeSeries.map((s, sIdx) => {
+                  const val = Number(pt[s.key])
+                  if (!Number.isFinite(val)) return null
+                  const zeroY = yLeft(0)
+                  const valY = yLeft(val)
+                  const barH = Math.max(1, Math.abs(zeroY - valY))
+                  return (
+                    <rect
+                      key={`${ptIdx}-${s.key}`}
+                      x={startX + sIdx * barW}
+                      y={Math.min(zeroY, valY)}
+                      width={Math.max(1.5, barW - 1)}
+                      height={barH}
+                      rx="3"
+                      fill={s.color}
+                      opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.4}
+                    />
+                  )
                 })
-                .filter(Boolean)
-              if (!coords.length) return null
-              const points = coords.map(([cx, cy]) => `${cx},${cy}`).join(' ')
-              const zeroY = yLeft(0)
-              const areaPath =
-                s.axis !== 'right' && (s.key === 'power' || s.key === 'ppvInput')
-                  ? `M ${coords[0][0]},${zeroY} L ${coords.map(([cx, cy]) => `${cx},${cy}`).join(' L ')} L ${coords[coords.length - 1][0]},${zeroY} Z`
-                  : null
-              return (
-                <g key={s.key}>
-                  {areaPath && <path d={areaPath} fill={s.color} opacity="0.1" />}
-                  <polyline
-                    points={points}
-                    fill="none"
-                    stroke={s.color}
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
-                  />
-                </g>
-              )
-            })}
+              })
+            : activeSeries.map((s) => {
+                const yFn = s.axis === 'right' ? yRight : yLeft
+                const coords = curve
+                  .map((pt, i) => {
+                    const v = Number(pt[s.key])
+                    return Number.isFinite(v) ? [x(i), yFn(v)] : null
+                  })
+                  .filter(Boolean)
+                if (!coords.length) return null
+                const points = coords.map(([cx, cy]) => `${cx},${cy}`).join(' ')
+                const zeroY = yLeft(0)
+                const areaPath =
+                  s.axis !== 'right' && (s.key === 'power' || s.key === 'ppvInput')
+                    ? `M ${coords[0][0]},${zeroY} L ${coords.map(([cx, cy]) => `${cx},${cy}`).join(' L ')} L ${coords[coords.length - 1][0]},${zeroY} Z`
+                    : null
+                return (
+                  <g key={s.key}>
+                    {areaPath && <path d={areaPath} fill={s.color} opacity="0.1" />}
+                    <polyline
+                      points={points}
+                      fill="none"
+                      stroke={s.color}
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
+                    />
+                  </g>
+                )
+              })}
 
           {hoverIdx !== null && (
             <line
@@ -704,10 +704,6 @@ function App() {
   const [mlMessage, setMlMessage] = useState('')
   const [waMessage, setWaMessage] = useState('')
   const [waSending, setWaSending] = useState(false)
-  const [waSchedule, setWaSchedule] = useState({ enabled: true, times: ['12:00', '17:00', '20:00'], to: '', configured: false })
-  const [newTimeSlot, setNewTimeSlot] = useState('09:00')
-  const [waPreview, setWaPreview] = useState('')
-  const [waScheduleMsg, setWaScheduleMsg] = useState('')
 
   const live = overview?.data ?? overview
 
@@ -921,39 +917,6 @@ function App() {
     }
   }, [syncMl7Days, loadPvForecast])
 
-  const loadWaSchedule = useCallback(async () => {
-    try {
-      const [sRes, pRes] = await Promise.all([
-        fetch('/api/whatsapp/schedule'),
-        fetch('/api/whatsapp/report'),
-      ])
-      if (sRes.ok) setWaSchedule(await sRes.json())
-      if (pRes.ok) {
-        const pJson = await pRes.json()
-        if (pJson?.report) setWaPreview(pJson.report)
-      }
-    } catch {
-      // ignore
-    }
-  }, [])
-
-  const saveWaSchedule = useCallback(async (nextSchedule) => {
-    setWaScheduleMsg('Saving schedule…')
-    try {
-      const res = await fetch('/api/whatsapp/schedule', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(nextSchedule),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.message || 'Failed to save schedule')
-      setWaSchedule(data)
-      setWaScheduleMsg('Schedule saved!')
-    } catch (err) {
-      setWaScheduleMsg(err.message)
-    }
-  }, [])
-
   const sendWhatsAppReport = useCallback(async () => {
     setWaSending(true)
     setWaMessage('')
@@ -1034,32 +997,7 @@ function App() {
     loadLiveData()
     loadDevices()
     loadMlStatus()
-    loadWaSchedule()
-  }, [authenticated, loadLiveData, loadDevices, loadMlStatus, loadWaSchedule])
-
-  useEffect(() => {
-    if (!authenticated || !waSchedule?.enabled || !(waSchedule.times || []).length) return undefined
-    const checkBrowserSchedule = () => {
-      const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Colombo',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-      }).formatToParts(new Date())
-      const get = (t) => parts.find((p) => p.type === t)?.value || ''
-      const hhmm = `${get('hour')}:${get('minute')}`
-      const slotKey = `${get('year')}-${get('month')}-${get('day')} ${hhmm}`
-      if ((waSchedule.times || []).includes(hhmm) && window.localStorage.getItem('wa_last_slot') !== slotKey) {
-        window.localStorage.setItem('wa_last_slot', slotKey)
-        sendWhatsAppReport()
-      }
-    }
-    const timer = window.setInterval(checkBrowserSchedule, 30_000)
-    return () => window.clearInterval(timer)
-  }, [authenticated, waSchedule, sendWhatsAppReport])
+  }, [authenticated, loadLiveData, loadDevices, loadMlStatus])
 
   useEffect(() => {
     if (!authenticated || !autoRefresh) return undefined
@@ -1169,9 +1107,6 @@ function App() {
               </TabsTrigger>
               <TabsTrigger active={activeTab === 'device'} onClick={() => setActiveTab('device')}>
                 Device Info {devices.length ? `(${devices.length})` : ''}
-              </TabsTrigger>
-              <TabsTrigger active={activeTab === 'autoreport'} onClick={() => { setActiveTab('autoreport'); loadWaSchedule() }}>
-                Auto Report
               </TabsTrigger>
             </TabsList>
 
@@ -1623,130 +1558,6 @@ function App() {
               <pre>{JSON.stringify({ live: rawData, chart: chartRaw, weatherApi, sunwaysWeather }, null, 2)}</pre>
             </details>
           </Card>
-        </div>
-      ) : activeTab === 'autoreport' ? (
-        <div className="dashboard">
-          <div className="hero-row">
-            <div>
-              <Badge variant={waSchedule.enabled ? 'success' : 'default'}>
-                {waSchedule.enabled ? '● AUTO REPORT ENABLED' : '○ AUTO REPORT PAUSED'} · {waSchedule.timezone || 'Asia/Colombo'}
-              </Badge>
-              <h1>WhatsApp Auto Report</h1>
-              <p className="muted">Configure automatic daily report times, recipient number, and preview the live message.</p>
-            </div>
-            <div className="chart-controls">
-              <Button size="sm" onClick={loadWaSchedule}>↻ Refresh Preview</Button>
-              <Button variant="primary" size="sm" onClick={sendWhatsAppReport} disabled={waSending}>
-                {waSending ? 'Sending…' : '📲 Send Report Now'}
-              </Button>
-            </div>
-          </div>
-
-          {waMessage && <div className="alert-banner"><span>{waMessage}</span><Button size="sm" variant="ghost" onClick={() => setWaMessage('')}>✕</Button></div>}
-          {waScheduleMsg && <div className="alert-banner"><span>{waScheduleMsg}</span><Button size="sm" variant="ghost" onClick={() => setWaScheduleMsg('')}>✕</Button></div>}
-
-          <div className="bento-2col">
-            <Card>
-              <CardHeader>
-                <div>
-                  <CardTitle>Schedule & Trigger Times</CardTitle>
-                  <CardDescription>Runs automatically in Sri Lanka time (Asia/Colombo).</CardDescription>
-                </div>
-                <Button
-                  size="sm"
-                  variant={waSchedule.enabled ? 'primary' : 'outline'}
-                  onClick={() => saveWaSchedule({ ...waSchedule, enabled: !waSchedule.enabled })}
-                >
-                  {waSchedule.enabled ? 'Enabled' : 'Disabled'}
-                </Button>
-              </CardHeader>
-              <CardContent>
-                <div style={{ display: 'grid', gap: 14 }}>
-                  <label style={{ display: 'grid', gap: 6, fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                    Recipient WhatsApp Number (E.164 without +)
-                    <input
-                      value={waSchedule.to || ''}
-                      onChange={(e) => setWaSchedule((s) => ({ ...s, to: e.target.value }))}
-                      placeholder="94740006798"
-                    />
-                  </label>
-
-                  <div>
-                    <span className="muted" style={{ display: 'block', marginBottom: 8 }}>Configured Trigger Times (HH:MM)</span>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-                      {(waSchedule.times || []).map((t) => (
-                        <span key={t} className="legend-pill">
-                          <strong>{t}</strong>
-                          <button
-                            type="button"
-                            style={{ background: 'none', border: 0, color: '#fb7185', cursor: 'pointer', padding: '0 2px' }}
-                            onClick={() =>
-                              saveWaSchedule({ ...waSchedule, times: (waSchedule.times || []).filter((x) => x !== t) })
-                            }
-                          >
-                            ✕
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                    <div className="date-nav">
-                      <input
-                        type="time"
-                        value={newTimeSlot}
-                        onChange={(e) => setNewTimeSlot(e.target.value)}
-                      />
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          if (!newTimeSlot) return
-                          saveWaSchedule({
-                            ...waSchedule,
-                            times: Array.from(new Set([...(waSchedule.times || []), newTimeSlot])).sort(),
-                          })
-                        }}
-                      >
-                        + Add Time
-                      </Button>
-                      <Button variant="primary" size="sm" onClick={() => saveWaSchedule(waSchedule)}>
-                        Save Schedule
-                      </Button>
-                    </div>
-                  </div>
-
-                  <div className="stat-tile">
-                    <span>24/7 Cloud Cron URL (for cron-job.org every 5 min)</span>
-                    <small style={{ color: '#34d399', wordBreak: 'break-all' }}>
-                      {window.location.origin}/api/cron/whatsapp?checkSchedule=1
-                    </small>
-                    <small>Last sent: {waSchedule.lastSentAt ? new Date(waSchedule.lastSentAt).toLocaleString() : 'Never'}</small>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <div>
-                  <CardTitle>Live Message Preview</CardTitle>
-                  <CardDescription>Exact text delivered to WhatsApp.</CardDescription>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <pre style={{
-                  margin: 0,
-                  padding: 14,
-                  borderRadius: 10,
-                  background: '#09090b',
-                  border: '1px solid var(--border)',
-                  color: '#e4e4e7',
-                  font: '0.78rem/1.55 JetBrains Mono, monospace',
-                  whiteSpace: 'pre-wrap',
-                }}>
-                  {waPreview || 'Loading preview…'}
-                </pre>
-              </CardContent>
-            </Card>
-          </div>
         </div>
       ) : (
         <div className="dashboard">

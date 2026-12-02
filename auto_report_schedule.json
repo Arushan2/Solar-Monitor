@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "times": [
+    "09:00",
+    "12:00",
+    "17:00",
+    "20:00"
+  ],
+  "to": "94740006798",
+  "timezone": "Asia/Colombo",
+  "lastSentSlot": "2026-12-02 18:30",
+  "lastSentAt": "2026-12-02T13:09:18.662Z"
+}
