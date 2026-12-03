@@ -1276,7 +1276,7 @@ async function fetchWeatherForecastHours(days = 2) {
   const key = process.env.WEATHERAPI_KEY || ''
   const q = process.env.WEATHERAPI_LOCATION || 'Manipay,Jaffna,Sri Lanka'
   const [omMap, waJson] = await Promise.all([
-    fetchOpenMeteoForecastHours(0, days),
+    fetchOpenMeteoForecastHours(0, days + 2),
     key
       ? fetch(
           `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
@@ -1820,36 +1820,4 @@ if (!IS_VERCEL) {
       }
     }
   }, 55_000)
-
-  // Scheduled WhatsApp reports (12:00 PM, 5:00 PM, 8:00 PM) + 12:05 AM ML training (Asia/Colombo)
-  setInterval(async () => {
-    const sl = colomboDateParts()
-    const hhmm = `${sl.hour}:${sl.minute}`
-    const slotKey = `${sl.dateStr} ${hhmm}`
-
-    if (hhmm === '00:05' && slotKey !== lastMlTrainSlotSent) {
-      lastMlTrainSlotSent = slotKey
-      try {
-        const activeSession = await resolveActiveSession(null)
-        if (activeSession) {
-          await syncAndTrainMl(activeSession, null, 2)
-          console.log(`[ml-train] Completed 00:05 AM auto-training for ${sl.dateStr}`)
-        }
-      } catch (err) {
-        console.error('[ml-train error]', err.message)
-      }
-    }
-
-    if (!WHATSAPP_ACCESS_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !WHATSAPP_TO) return
-    if (!REPORT_HOURS_SLOTS.has(hhmm) || slotKey === lastReportSlotSent) return
-    lastReportSlotSent = slotKey
-    try {
-      const activeSession = await resolveActiveSession(null)
-      const report = await buildWhatsAppReport(activeSession)
-      await sendWhatsAppText(WHATSAPP_TO, report)
-      console.log(`[whatsapp] Sent scheduled ${hhmm} report to ${WHATSAPP_TO}`)
-    } catch (err) {
-      console.error('[whatsapp scheduled error]', err.message)
-    }
-  }, 30_000)
 }
