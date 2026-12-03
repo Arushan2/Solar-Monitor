@@ -816,7 +816,10 @@ async function handler(request, response) {
         fromDate: '2026-11-23',
         includeLiveToday: false,
       })
-      return json(response, 200, { ok: true, ...result })
+      const whatsappNotify = await sendCentralWhatsAppMessage(
+        formatMlTrainWhatsAppMessage('Auto Scheduled ML Training', result),
+      )
+      return json(response, 200, { ok: true, ...result, whatsapp_notify: whatsappNotify })
     }
 
     if (pathname === '/api/ml-train-manual' && request.method === 'POST') {
@@ -825,7 +828,10 @@ async function handler(request, response) {
         fromDate: '2026-11-23',
         includeLiveToday: true,
       })
-      return json(response, 200, { ok: true, ...result })
+      const whatsappNotify = await sendCentralWhatsAppMessage(
+        formatMlTrainWhatsAppMessage('Manual ML Training', result),
+      )
+      return json(response, 200, { ok: true, ...result, whatsapp_notify: whatsappNotify })
     }
 
     if (pathname === '/api/ml-sync' && request.method === 'POST') {
@@ -873,14 +879,34 @@ async function handler(request, response) {
       return json(response, 200, { data: pred })
     }
 
-    if (pathname === '/api/cron/whatsapp' && request.method === 'GET') {
-      if (process.env.CRON_SECRET && request.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
+    if (pathname === '/api/cron/whatsapp' && (request.method === 'GET' || request.method === 'POST')) {
+      const secret = process.env.CRON_SECRET || process.env.MIGRATOR_SECRET || ''
+      const authHeader = request.headers.authorization || ''
+      const cronHeader = request.headers['x-cron-secret'] || ''
+      if (secret && authHeader !== `Bearer ${secret}` && cronHeader !== secret) {
         return json(response, 401, { message: 'Unauthorized cron request.' })
       }
       const activeSession = await resolveActiveSession(session)
       const text = await buildWhatsAppReport(activeSession, request)
       const result = await sendWhatsAppText(WHATSAPP_TO, text)
       return json(response, 200, { ok: true, result })
+    }
+
+    if (pathname === '/api/whatsapp/notify' && request.method === 'POST') {
+      const secret = process.env.CRON_SECRET || process.env.MIGRATOR_SECRET || ''
+      const authHeader = request.headers.authorization || ''
+      const cronHeader = request.headers['x-cron-secret'] || ''
+      const hasSecret = secret && (authHeader === `Bearer ${secret}` || cronHeader === secret)
+      if (!session && !hasSecret && secret) {
+        return json(response, 401, { message: 'Unauthorized WhatsApp notify request.' })
+      }
+      const body = await requestBody(request).catch(() => ({}))
+      const text = String(body?.message || '').trim()
+      if (!text) return json(response, 400, { message: 'Missing "message" in request body.' })
+      const formatted = body?.title ? `*${body.title}*\n${text}` : text
+      const recipient = body?.to ? String(body.to).replace(/[^\d]/g, '') : WHATSAPP_TO
+      const notifyRes = await sendCentralWhatsAppMessage(formatted, { to: recipient })
+      return json(response, notifyRes.ok || notifyRes.skipped ? 200 : 502, notifyRes)
     }
 
     if (pathname === '/api/whatsapp/report' && request.method === 'GET') {
@@ -1754,6 +1780,33 @@ async function sendWhatsAppText(to, bodyText) {
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data?.error?.message || `WhatsApp API error (${res.status})`)
   return data
+}
+
+async function sendCentralWhatsAppMessage(message, { to = WHATSAPP_TO } = {}) {
+  if (!WHATSAPP_ACCESS_TOKEN || !WHATSAPP_PHONE_NUMBER_ID || !to) {
+    return { ok: false, skipped: true, reason: 'WhatsApp credentials not configured.' }
+  }
+  try {
+    const result = await sendWhatsAppText(to, message)
+    return { ok: true, result }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'WhatsApp send failed' }
+  }
+}
+
+function formatMlTrainWhatsAppMessage(title, result) {
+  const trained = result?.trained || {}
+  const pred = result?.prediction || {}
+  return [
+    `*${title}*`,
+    `Range: ${result?.from_date || '2026-11-23'} → ${result?.to_date || ''} (${result?.source || 'd1'})`,
+    `• D1 Weather Rows: ${result?.d1_daily_rows ?? 0} daily | ${result?.d1_hourly_rows ?? 0} hourly | ${result?.d1_openmeteo_rows ?? 0} Open-Meteo`,
+    `• Trained Hourly Samples: ${result?.trained_sample_count ?? trained.hourly_sample_count ?? 0} (${trained.training_days ?? 0} days)`,
+    trained.accuracy_pct != null ? `• Model Accuracy: ${trained.accuracy_pct}% (MAE ${trained.mae_kw ?? '—'} kW)` : null,
+    pred.today_predicted_kwh != null ? `• Forecast: Today ${pred.today_predicted_kwh} kWh | Tomorrow ${pred.tomorrow_predicted_kwh ?? '—'} kWh` : null,
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 if (!IS_VERCEL) {

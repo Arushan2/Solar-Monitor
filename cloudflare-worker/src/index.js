@@ -86,13 +86,39 @@ async function syncFinishedDayToD1(env, { date = '', startHour = 12, endHour = 2
   }
 
   if (stmts.length) await env.DB.batch(stmts)
-  return {
+  const summary = {
     ok: true,
     date: data.date,
     hour_window: data.hour_window,
+    daily_count: data.weather_daily ? 1 : 0,
+    weather_hourly_count: (data.weather_hourly || []).length,
+    openmeteo_hourly_count: (data.weather_openmeteo_hourly || []).length,
     window_12_to_23_count: (data.window_12_to_23 || []).length,
     d1_statements_executed: stmts.length,
   }
+
+  if (env.SOLAR_MONITOR_NOTIFY_URL) {
+    const notifyHeaders = { 'Content-Type': 'application/json' }
+    if (env.MIGRATOR_SECRET) {
+      notifyHeaders['x-cron-secret'] = env.MIGRATOR_SECRET
+      notifyHeaders.Authorization = `Bearer ${env.MIGRATOR_SECRET}`
+    }
+    const msg = [
+      `*Weather Auto Migration Complete*`,
+      `Date: ${summary.date} (${summary.hour_window || '12:00–23:00'})`,
+      `• Daily rows synced: ${summary.daily_count}`,
+      `• WeatherAPI hourly rows: ${summary.weather_hourly_count}`,
+      `• Open-Meteo hourly rows: ${summary.openmeteo_hourly_count}`,
+      `• Total D1 writes: ${summary.d1_statements_executed}`,
+    ].join('\n')
+    await fetch(env.SOLAR_MONITOR_NOTIFY_URL, {
+      method: 'POST',
+      headers: notifyHeaders,
+      body: JSON.stringify({ message: msg }),
+    }).catch(() => null)
+  }
+
+  return summary
 }
 
 function isAuthorized(request, env) {
@@ -154,22 +180,63 @@ export default {
         return Response.json({ ok: false, error: err.message }, { status: 500 })
       }
     }
+    if (url.pathname === '/trigger-whatsapp') {
+      const result = await triggerWhatsAppReport(env, 'manual-trigger')
+      return Response.json(result, { status: result.ok ? 200 : 502 })
+    }
+
     return Response.json({
       worker: 'manipay-weather-d1-sync',
-      crons: ['30 17 * * * (11:00 PM SL: D1 sync)', '0 18 * * * (11:30 PM SL: ML train)'],
+      crons: [
+        '30 6 * * * (12:00 PM SL: WhatsApp report)',
+        '30 11 * * * (5:00 PM SL: WhatsApp report)',
+        '30 14 * * * (8:00 PM SL: WhatsApp report)',
+        '30 17 * * * (11:00 PM SL: D1 weather sync)',
+        '0 18 * * * (11:30 PM SL: ML train)',
+      ],
       migratorUrl: env.WEATHER_MIGRATOR_URL,
       trainUrl: env.SOLAR_MONITOR_TRAIN_URL,
-      endpoints: ['GET /sync', 'GET /d1/all?from=2026-11-23', 'GET /d1/model', 'POST /d1/model'],
+      notifyUrl: env.SOLAR_MONITOR_NOTIFY_URL,
+      whatsappUrl: env.SOLAR_MONITOR_WHATSAPP_URL,
+      endpoints: ['GET /sync', 'GET /trigger-whatsapp', 'GET /d1/all?from=2026-11-23', 'GET /d1/model', 'POST /d1/model'],
     })
   },
 
   async scheduled(event, env, ctx) {
+    const whatsappSlots = {
+      '30 6 * * *': '12:00 SL',
+      '30 11 * * *': '17:00 SL',
+      '30 14 * * *': '20:00 SL',
+    }
+    if (whatsappSlots[event.cron]) {
+      ctx.waitUntil(triggerWhatsAppReport(env, whatsappSlots[event.cron]))
+      return
+    }
     if (event.cron === '0 18 * * *') {
       const headers = { 'Content-Type': 'application/json' }
-      if (env.MIGRATOR_SECRET) headers['x-cron-secret'] = env.MIGRATOR_SECRET
+      if (env.MIGRATOR_SECRET) {
+        headers['x-cron-secret'] = env.MIGRATOR_SECRET
+        headers.Authorization = `Bearer ${env.MIGRATOR_SECRET}`
+      }
       ctx.waitUntil(fetch(env.SOLAR_MONITOR_TRAIN_URL, { method: 'POST', headers }))
       return
     }
     ctx.waitUntil(syncFinishedDayToD1(env, { startHour: 12, endHour: 23 }))
   },
+}
+
+async function triggerWhatsAppReport(env, slotLabel = 'scheduled') {
+  const headers = { 'Content-Type': 'application/json' }
+  const secret = env.CRON_SECRET || env.MIGRATOR_SECRET || ''
+  if (secret) {
+    headers['x-cron-secret'] = secret
+    headers.Authorization = `Bearer ${secret}`
+  }
+  const res = await fetch(env.SOLAR_MONITOR_WHATSAPP_URL, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ source: 'cloudflare-worker', slot: slotLabel }),
+  })
+  const text = await res.text().catch(() => '')
+  return { ok: res.ok, status: res.status, slot: slotLabel, response: text.slice(0, 500) }
 }

@@ -4,12 +4,18 @@ compatibility_date = "2025-11-01"
 
 [vars]
 WEATHER_MIGRATOR_URL = "https://weather-migrator.vercel.app/api/finished-day"
-SOLAR_MONITOR_TRAIN_URL = "https://solar-monitor-iota.vercel.app/api/cron/ml-train-d1"
+SOLAR_MONITOR_TRAIN_URL = "https://solar-monitor-flax.vercel.app/api/cron/ml-train-d1"
+SOLAR_MONITOR_NOTIFY_URL = "https://solar-monitor-flax.vercel.app/api/whatsapp/notify"
+SOLAR_MONITOR_WHATSAPP_URL = "https://solar-monitor-flax.vercel.app/api/cron/whatsapp"
 
 [triggers]
-# 17:30 UTC = 23:00 (11:00 PM) Asia/Colombo (weather sync)
-# 18:00 UTC = 23:30 (11:30 PM) Asia/Colombo (ML training)
-crons = ["30 17 * * *", "0 18 * * *"]
+# UTC times (Asia/Colombo = UTC+5:30):
+# - 30 6 * * *  = 12:00 PM SL (WhatsApp report)
+# - 30 11 * * * = 5:00 PM SL (WhatsApp report)
+# - 30 14 * * * = 8:00 PM SL (WhatsApp report)
+# - 30 17 * * * = 11:00 PM SL (weather D1 sync)
+# - 0 18 * * *  = 11:30 PM SL (ML training)
+crons = ["30 6 * * *", "30 11 * * *", "30 14 * * *", "30 17 * * *", "0 18 * * *"]
 
 [[d1_databases]]
 binding = "DB"
