@@ -1294,10 +1294,10 @@ async function fetchWeatherForecastHours(days = 2) {
     fetchOpenMeteoForecastHours(0, days + 2),
     key
       ? fetch(
-        `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
-      )
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null)
+          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
       : Promise.resolve(null),
   ])
 
@@ -1450,10 +1450,10 @@ async function trainFromD1AndSunways(activeSession, request, { fromDate = ML_TRA
       fetchOpenMeteoForecastHours(2, 1),
       key
         ? fetch(
-          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: '2', aqi: 'no', alerts: 'no' })}`,
-        )
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
+            `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: '2', aqi: 'no', alerts: 'no' })}`,
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
         : Promise.resolve(null),
     ])
     for (const fd of waLive?.forecast?.forecastday || []) {
