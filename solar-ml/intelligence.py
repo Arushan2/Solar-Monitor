@@ -598,7 +598,7 @@ def clear_sky_pv_kw(date_str: str, hour_float: float, temp_c: float = 29.0) -> f
 
 @dataclass
 class HourlyPVForecaster:
-    """Physics + Non-Linear RBF Kernel Ridge ML forecaster for Today & Tomorrow PV."""
+    """Physics + Pure-NumPy Non-Linear Ensemble (RBF Kernel Ridge + Boosted Stumps) for Today & Tomorrow PV."""
 
     samples_path: Path
     samples: list[dict[str, Any]]
@@ -606,6 +606,7 @@ class HourlyPVForecaster:
     X_mean: np.ndarray | None = None
     X_std: np.ndarray | None = None
     alpha: np.ndarray | None = None
+    stumps: list[dict[str, float]] | None = None
     y_mean: float = 1.0
     gamma: float = 0.15
     hour_shade: dict[int, float] | None = None
@@ -637,25 +638,98 @@ class HourlyPVForecaster:
     def _design_row(self, row: dict[str, Any]) -> list[float]:
         hour = float(row.get("hour", 12))
         rad = 2.0 * math.pi * (hour / 24.0)
-        cloud = max(0.0, min(1.0, float(row.get("cloud_pct", 0.0)) / 100.0))
-        precip = max(0.0, float(row.get("precip_mm", 0.0)))
-        uv = max(0.0, float(row.get("uv", 0.0)) / 10.0)
-        temp = float(row.get("temp_c", 29.0)) / 40.0
-        is_rain = 1.0 if precip > 0.2 else 0.0
+        sw = max(0.0, float(row.get("shortwave_radiation", row.get("shortwave_rad_wm2", 0.0)) or 0.0))
+        dr = max(0.0, float(row.get("direct_radiation", row.get("direct_rad_wm2", 0.0)) or 0.0))
+        df = max(0.0, float(row.get("diffuse_radiation", row.get("diffuse_rad_wm2", 0.0)) or 0.0))
+        sun_dur = max(0.0, float(row.get("sunshine_duration", row.get("sunshine_duration_s", 0.0)) or 0.0))
+        cloud = max(0.0, min(1.0, float(row.get("cloud_pct", 0.0) or 0.0) / 100.0))
+        c_low = max(0.0, min(1.0, float(row.get("cloud_cover_low", row.get("cloud_low_pct", row.get("cloud_pct", 0.0))) or 0.0) / 100.0))
+        c_mid = max(0.0, min(1.0, float(row.get("cloud_cover_mid", row.get("cloud_mid_pct", row.get("cloud_pct", 0.0))) or 0.0) / 100.0))
+        c_high = max(0.0, min(1.0, float(row.get("cloud_cover_high", row.get("cloud_high_pct", row.get("cloud_pct", 0.0))) or 0.0) / 100.0))
+        precip = max(0.0, float(row.get("precip_mm", 0.0) or 0.0))
+        temp = float(row.get("temp_c", 29.0) or 29.0) / 40.0
+        hum = max(0.0, min(1.0, float(row.get("humidity", row.get("humidity_pct", 75.0)) or 75.0) / 100.0))
+        uv = max(0.0, float(row.get("uv", 0.0) or 0.0) / 10.0)
         is_shade = 1.0 if hour < 10.5 else 0.0
+        daylight_prog = max(0.0, min(1.0, (hour - 6.0) / 12.0))
         return [
             math.sin(rad),
             math.cos(rad),
+            min(1.2, sw / 1000.0),
+            min(1.2, dr / 1000.0),
+            min(1.2, df / 600.0),
+            min(1.0, sun_dur / 3600.0),
             cloud,
-            cloud * cloud,
-            is_rain,
+            c_low,
+            c_mid,
+            c_high,
             min(1.0, precip / 5.0),
-            uv,
             temp,
+            hum,
+            uv,
             is_shade,
-            cloud * is_shade,
-            (1.0 - cloud) * uv,
+            daylight_prog,
         ]
+
+    def _fit_boosted_stumps(
+        self,
+        X: np.ndarray,
+        targets: np.ndarray,
+        w: np.ndarray,
+        n_estimators: int = 35,
+        lr: float = 0.12,
+    ) -> list[dict[str, float]]:
+        stumps: list[dict[str, float]] = []
+        pred = np.zeros(len(targets), dtype=float)
+        n_features = X.shape[1]
+        for _ in range(n_estimators):
+            res = targets - pred
+            best_loss = float("inf")
+            best_stump: dict[str, float] | None = None
+            best_update: np.ndarray | None = None
+            for feat in range(n_features):
+                col = X[:, feat]
+                uniq = np.unique(col)
+                if len(uniq) < 2:
+                    continue
+                if len(uniq) > 12:
+                    thresholds = np.quantile(col, np.linspace(0.08, 0.92, 12))
+                else:
+                    thresholds = 0.5 * (uniq[:-1] + uniq[1:])
+                for thresh in thresholds:
+                    left = col <= thresh
+                    right = ~left
+                    w_l = float(np.sum(w[left]))
+                    w_r = float(np.sum(w[right]))
+                    if w_l < 1e-6 or w_r < 1e-6:
+                        continue
+                    v_l = float(np.sum(w[left] * res[left]) / w_l)
+                    v_r = float(np.sum(w[right] * res[right]) / w_r)
+                    stump_pred = np.where(left, v_l, v_r)
+                    loss = float(np.sum(w * (res - stump_pred) ** 2))
+                    if loss < best_loss:
+                        best_loss = loss
+                        best_stump = {
+                            "feat": int(feat),
+                            "thresh": float(thresh),
+                            "left_val": float(v_l * lr),
+                            "right_val": float(v_r * lr),
+                        }
+                        best_update = stump_pred * lr
+            if best_stump is None or best_update is None:
+                break
+            stumps.append(best_stump)
+            pred += best_update
+        return stumps
+
+    def _predict_stumps_vec(self, X: np.ndarray) -> np.ndarray:
+        if not self.stumps:
+            return np.zeros(X.shape[0], dtype=float)
+        out = np.zeros(X.shape[0], dtype=float)
+        for s in self.stumps:
+            col = X[:, int(s["feat"])]
+            out += np.where(col <= float(s["thresh"]), float(s["left_val"]), float(s["right_val"]))
+        return out
 
     def append_bulk(self, rows: list[dict[str, Any]]) -> int:
         by_key = {r.get("date_hour"): r for r in self.samples if r.get("date_hour")}
@@ -731,7 +805,12 @@ class HourlyPVForecaster:
             beta = np.linalg.solve(K_w + lam * np.eye(len(Z)), sw * y_centered)
             self.alpha = sw * beta
 
-            preds_mult = np.clip(K @ self.alpha + self.y_mean, 0.1, 1.3)
+            # Pure-NumPy Boosted Decision Stumps ensemble member
+            self.stumps = self._fit_boosted_stumps(X, y_centered, w, n_estimators=35, lr=0.12)
+
+            kr_mult = K @ self.alpha + self.y_mean
+            stump_mult = self._predict_stumps_vec(X) + self.y_mean
+            preds_mult = np.clip(0.55 * kr_mult + 0.45 * stump_mult, 0.1, 1.3)
             preds = np.clip(
                 preds_mult * np.array([cs * self.hour_shade.get(int(r.get("hour", 12)), 0.9) for r, cs, _, _ in day_samples], dtype=float),
                 0.0,
@@ -745,6 +824,7 @@ class HourlyPVForecaster:
         else:
             self.Z_train = None
             self.alpha = None
+            self.stumps = None
             self.mae_kw = None
             self.accuracy_pct = None
 
@@ -754,6 +834,54 @@ class HourlyPVForecaster:
             "model_trained": True,
             "hourly_sample_count": len(self.samples),
             "training_days": len(dates_sorted),
+            "accuracy_pct": self.accuracy_pct,
+            "mae_kw": self.mae_kw,
+            "last_trained_at": self.last_trained_at,
+        }
+
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "model_trained": self.model_trained,
+            "last_trained_at": self.last_trained_at,
+            "accuracy_pct": self.accuracy_pct,
+            "mae_kw": self.mae_kw,
+            "y_mean": self.y_mean,
+            "gamma": self.gamma,
+            "hour_shade": {str(k): v for k, v in (self.hour_shade or {}).items()},
+            "Z_train": self.Z_train.tolist() if self.Z_train is not None else None,
+            "X_mean": self.X_mean.tolist() if self.X_mean is not None else None,
+            "X_std": self.X_std.tolist() if self.X_std is not None else None,
+            "alpha": self.alpha.tolist() if self.alpha is not None else None,
+            "stumps": self.stumps,
+            "samples": self.samples,
+        }
+
+    def import_state(self, state: dict[str, Any]) -> dict[str, Any]:
+        samples = state.get("samples")
+        if isinstance(samples, list):
+            self.samples = sorted(
+                [r for r in samples if isinstance(r, dict) and r.get("date_hour")],
+                key=lambda r: str(r.get("date_hour", "")),
+            )
+            with self.samples_path.open("w", encoding="utf-8") as f:
+                for r in self.samples:
+                    f.write(json.dumps(r) + "\n")
+        self.model_trained = bool(state.get("model_trained", False))
+        self.last_trained_at = state.get("last_trained_at")
+        self.accuracy_pct = state.get("accuracy_pct")
+        self.mae_kw = state.get("mae_kw")
+        self.y_mean = float(state.get("y_mean", 1.0))
+        self.gamma = float(state.get("gamma", 0.15))
+        hs = state.get("hour_shade") or {}
+        self.hour_shade = {int(k): float(v) for k, v in hs.items()}
+        self.Z_train = np.array(state["Z_train"], dtype=float) if state.get("Z_train") is not None else None
+        self.X_mean = np.array(state["X_mean"], dtype=float) if state.get("X_mean") is not None else None
+        self.X_std = np.array(state["X_std"], dtype=float) if state.get("X_std") is not None else None
+        self.alpha = np.array(state["alpha"], dtype=float) if state.get("alpha") is not None else None
+        self.stumps = state.get("stumps")
+        return {
+            "model_trained": self.model_trained,
+            "hourly_sample_count": len(self.samples),
             "accuracy_pct": self.accuracy_pct,
             "mae_kw": self.mae_kw,
             "last_trained_at": self.last_trained_at,
@@ -770,10 +898,16 @@ class HourlyPVForecaster:
             return 0.0
         shade = (self.hour_shade or {}).get(hour, 0.42 if hour < 10 else (0.72 if hour == 10 else 0.92))
         if self.alpha is not None and self.Z_train is not None and self.X_mean is not None and self.X_std is not None:
-            z_star = (np.array(self._design_row(row), dtype=float) - self.X_mean) / self.X_std
+            x_row = np.array(self._design_row(row), dtype=float)
+            z_star = (x_row - self.X_mean) / self.X_std
             d2 = np.sum((self.Z_train - z_star) ** 2, axis=1)
             k_star = np.exp(-self.gamma * d2)
-            mult = float(np.dot(k_star, self.alpha) + self.y_mean)
+            kr_mult = float(np.dot(k_star, self.alpha) + self.y_mean)
+            if self.stumps:
+                stump_mult = float(self._predict_stumps_vec(x_row[None, :])[0] + self.y_mean)
+                mult = 0.55 * kr_mult + 0.45 * stump_mult
+            else:
+                mult = kr_mult
             mult = max(0.12, min(1.30, mult))
         else:
             cloud = float(row.get("cloud_pct", 0.0))

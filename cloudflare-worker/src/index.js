@@ -95,9 +95,53 @@ async function syncFinishedDayToD1(env, { date = '', startHour = 12, endHour = 2
   }
 }
 
+function isAuthorized(request, env) {
+  const secret = env.MIGRATOR_SECRET || ''
+  if (!secret) return true
+  const provided = request.headers.get('x-cron-secret') || (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '')
+  return provided === secret
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
+
+    if (url.pathname === '/d1/all' && request.method === 'GET') {
+      if (!isAuthorized(request, env)) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      const from = url.searchParams.get('from') || '2026-11-23'
+      const [daily, hourly, openmeteo] = await Promise.all([
+        env.DB.prepare('SELECT * FROM weather_daily WHERE date >= ? ORDER BY date').bind(from).all(),
+        env.DB.prepare('SELECT * FROM weather_hourly WHERE date >= ? ORDER BY date_hour').bind(from).all(),
+        env.DB.prepare('SELECT * FROM weather_openmeteo_hourly WHERE date >= ? ORDER BY date_hour').bind(from).all(),
+      ])
+      return Response.json({
+        ok: true,
+        from,
+        weather_daily: daily.results || [],
+        weather_hourly: hourly.results || [],
+        weather_openmeteo_hourly: openmeteo.results || [],
+      })
+    }
+
+    if (url.pathname === '/d1/model') {
+      if (!isAuthorized(request, env)) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      if (request.method === 'GET') {
+        const name = url.searchParams.get('name') || 'hourly_pv_ensemble'
+        const row = await env.DB.prepare('SELECT model_name, state_json, updated_at FROM ml_models WHERE model_name = ?').bind(name).first()
+        return Response.json({ ok: true, model: row || null })
+      }
+      if (request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const name = body.model_name || 'hourly_pv_ensemble'
+        const stateJson = typeof body.state_json === 'string' ? body.state_json : JSON.stringify(body.state_json || {})
+        const now = new Date().toISOString()
+        await env.DB.prepare(
+          'INSERT OR REPLACE INTO ml_models (model_name, state_json, updated_at) VALUES (?, ?, ?)',
+        ).bind(name, stateJson, now).run()
+        return Response.json({ ok: true, model_name: name, updated_at: now })
+      }
+    }
+
     if (url.pathname === '/sync') {
       try {
         const result = await syncFinishedDayToD1(env, {
@@ -112,13 +156,20 @@ export default {
     }
     return Response.json({
       worker: 'manipay-weather-d1-sync',
-      cron: '30 17 * * * (11:00 PM Asia/Colombo)',
+      crons: ['30 17 * * * (11:00 PM SL: D1 sync)', '0 18 * * * (11:30 PM SL: ML train)'],
       migratorUrl: env.WEATHER_MIGRATOR_URL,
-      endpoints: ['GET /sync', 'GET /sync?date=YYYY-MM-DD&startHour=12&endHour=23'],
+      trainUrl: env.SOLAR_MONITOR_TRAIN_URL,
+      endpoints: ['GET /sync', 'GET /d1/all?from=2026-11-23', 'GET /d1/model', 'POST /d1/model'],
     })
   },
 
-  async scheduled(_event, env, ctx) {
+  async scheduled(event, env, ctx) {
+    if (event.cron === '0 18 * * *') {
+      const headers = { 'Content-Type': 'application/json' }
+      if (env.MIGRATOR_SECRET) headers['x-cron-secret'] = env.MIGRATOR_SECRET
+      ctx.waitUntil(fetch(env.SOLAR_MONITOR_TRAIN_URL, { method: 'POST', headers }))
+      return
+    }
     ctx.waitUntil(syncFinishedDayToD1(env, { startHour: 12, endHour: 23 }))
   },
 }

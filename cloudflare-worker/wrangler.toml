@@ -4,10 +4,12 @@ compatibility_date = "2025-11-01"
 
 [vars]
 WEATHER_MIGRATOR_URL = "https://weather-migrator.vercel.app/api/finished-day"
+SOLAR_MONITOR_TRAIN_URL = "https://solar-monitor-iota.vercel.app/api/cron/ml-train-d1"
 
 [triggers]
-# 17:30 UTC = 23:00 (11:00 PM) Asia/Colombo every day
-crons = ["30 17 * * *"]
+# 17:30 UTC = 23:00 (11:00 PM) Asia/Colombo (weather sync)
+# 18:00 UTC = 23:30 (11:30 PM) Asia/Colombo (ML training)
+crons = ["30 17 * * *", "0 18 * * *"]
 
 [[d1_databases]]
 binding = "DB"

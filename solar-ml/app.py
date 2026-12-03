@@ -279,6 +279,17 @@ def pv_forecast_predict(payload: PVPredictPayload) -> dict[str, Any]:
     return pv_forecaster.predict_hours(payload.forecast_hours, payload.today_actual_hours)
 
 
+@app.get("/pv-forecast/export-model")
+def pv_forecast_export() -> dict[str, Any]:
+    return pv_forecaster.export_state()
+
+
+@app.post("/pv-forecast/import-model")
+def pv_forecast_import(state: dict[str, Any]) -> dict[str, Any]:
+    ok = pv_forecaster.import_state(state)
+    return {"ok": ok, "model_trained": pv_forecaster.model_trained}
+
+
 @app.post("/test-trigger")
 def test_trigger() -> dict[str, Any]:
     synthetic = IngestPayload(

@@ -931,6 +931,25 @@ function App() {
       .catch(() => setState('disconnected'))
   }, [])
 
+  const manualTrainFromD1 = useCallback(async () => {
+    setMlMessage('Training PV ensemble from D1 (Nov 23 → Today) + live weather…')
+    try {
+      const res = await fetch('/api/ml-train-manual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.message || 'Manual D1 training failed')
+      if (data.prediction) setPvForecast(data.prediction)
+      setMlMessage(
+        `Trained from D1 + live gap (${data.from_date} → ${data.to_date}) with ${data.trained_sample_count ?? data.trained?.hourly_sample_count ?? 0} hourly samples.`,
+      )
+    } catch (err) {
+      setMlMessage(err.message)
+    }
+  }, [])
+
   const syncMl7Days = useCallback(async (days = 7) => {
     setMlMessage(`Syncing & training last ${days} days…`)
     try {
@@ -1462,6 +1481,7 @@ function App() {
                 <CardDescription>{mlStatus?.shading_window?.note || '5.8 kWp PV · 16 kWh Battery · STH-5KTL-LS-P'}</CardDescription>
               </div>
               <div className="chart-controls">
+                <Button size="sm" onClick={manualTrainFromD1}>🔄 Manual Train (Nov 23 → Today)</Button>
                 <Button size="sm" onClick={() => syncMl7Days(7)}>📚 Train 7 Days</Button>
                 <Button size="sm" onClick={() => triggerMlAction('test-trigger', 'Test Trigger')}>⚡ Test Trigger</Button>
                 <Button size="sm" onClick={() => triggerMlAction('train', 'Retrain Model')}>

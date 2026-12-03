@@ -115,6 +115,14 @@ def test_hourly_pv_forecaster():
                     "date_hour": f"2026-12-0{day} {h:02d}:00",
                     "hour": h,
                     "cloud_pct": 20.0,
+                    "cloud_cover_low": 15.0,
+                    "cloud_cover_mid": 10.0,
+                    "cloud_cover_high": 5.0,
+                    "shortwave_radiation": 750.0 if 10 <= h <= 15 else 250.0,
+                    "direct_radiation": 550.0 if 10 <= h <= 15 else 150.0,
+                    "diffuse_radiation": 200.0 if 10 <= h <= 15 else 100.0,
+                    "sunshine_duration": 3600.0 if 10 <= h <= 15 else 1800.0,
+                    "humidity": 72.0,
                     "precip_mm": 0.0,
                     "temp_c": 30.0,
                     "uv": 6.0,
@@ -125,9 +133,50 @@ def test_hourly_pv_forecaster():
         t = fc.train()
         assert t["model_trained"] is True
         assert t["training_days"] == 2
-        pred = fc.predict_hours([
-            {"date_hour": "2026-12-03 12:00", "hour": 12, "cloud_pct": 20, "precip_mm": 0, "temp_c": 30, "uv": 6, "is_day": True},
-            {"date_hour": "2026-12-04 12:00", "hour": 12, "cloud_pct": 20, "precip_mm": 0, "temp_c": 30, "uv": 6, "is_day": True},
-        ])
+        assert fc.stumps is not None and len(fc.stumps) > 0
+        assert len(fc._design_row(rows[0])) == 16
+
+        forecast_in = [
+            {
+                "date_hour": "2026-12-03 12:00",
+                "hour": 12,
+                "cloud_pct": 20,
+                "shortwave_radiation": 760.0,
+                "direct_radiation": 560.0,
+                "diffuse_radiation": 200.0,
+                "sunshine_duration": 3600.0,
+                "humidity": 70.0,
+                "precip_mm": 0,
+                "temp_c": 30,
+                "uv": 6,
+                "is_day": True,
+            },
+            {
+                "date_hour": "2026-12-04 12:00",
+                "hour": 12,
+                "cloud_pct": 20,
+                "shortwave_radiation": 760.0,
+                "direct_radiation": 560.0,
+                "diffuse_radiation": 200.0,
+                "sunshine_duration": 3600.0,
+                "humidity": 70.0,
+                "precip_mm": 0,
+                "temp_c": 30,
+                "uv": 6,
+                "is_day": True,
+            },
+        ]
+        pred = fc.predict_hours(forecast_in)
         assert pred["today_predicted_kwh"] > 2.0
         assert pred["tomorrow_predicted_kwh"] > 2.0
+
+        # Verify export_state / import_state round-trip (cold-start D1 restore)
+        exported = fc.export_state()
+        with tempfile.TemporaryDirectory() as tmp2:
+            fc2 = HourlyPVForecaster.load(Path(tmp2))
+            assert fc2.model_trained is False
+            fc2.import_state(exported)
+            assert fc2.model_trained is True
+            pred2 = fc2.predict_hours(forecast_in)
+            assert pred2["today_predicted_kwh"] == pred["today_predicted_kwh"]
+            assert pred2["tomorrow_predicted_kwh"] == pred["tomorrow_predicted_kwh"]

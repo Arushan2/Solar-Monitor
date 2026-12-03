@@ -803,6 +803,31 @@ async function handler(request, response) {
       return json(response, 200, { ok: true, ...result })
     }
 
+    if (pathname === '/api/cron/ml-train-d1' && (request.method === 'POST' || request.method === 'GET')) {
+      const secret = process.env.CRON_SECRET || process.env.MIGRATOR_SECRET || ''
+      const authHeader = request.headers.authorization || ''
+      const cronHeader = request.headers['x-cron-secret'] || ''
+      if (secret && authHeader !== `Bearer ${secret}` && cronHeader !== secret) {
+        return json(response, 401, { message: 'Unauthorized cron request.' })
+      }
+      const activeSession = await resolveActiveSession(session)
+      if (!activeSession) return json(response, 401, { message: 'No active Sunways session.' })
+      const result = await trainFromD1AndSunways(activeSession, request, {
+        fromDate: '2026-11-23',
+        includeLiveToday: false,
+      })
+      return json(response, 200, { ok: true, ...result })
+    }
+
+    if (pathname === '/api/ml-train-manual' && request.method === 'POST') {
+      if (!session) return json(response, 401, { message: 'Please sign in.' })
+      const result = await trainFromD1AndSunways(session, request, {
+        fromDate: '2026-11-23',
+        includeLiveToday: true,
+      })
+      return json(response, 200, { ok: true, ...result })
+    }
+
     if (pathname === '/api/ml-sync' && request.method === 'POST') {
       if (!session) return json(response, 401, { message: 'Please sign in.' })
       const body = await requestBody(request).catch(() => ({}))
@@ -813,24 +838,33 @@ async function handler(request, response) {
 
     if (pathname === '/api/ml-pv-forecast' && request.method === 'GET') {
       if (!session) return json(response, 401, { message: 'Please sign in.' })
-      if (!process.env.WEATHERAPI_KEY) {
-        return json(response, 200, {
-          data: { model_trained: false, unavailable_reason: 'WEATHERAPI_KEY is not configured in environment variables.' },
-        })
-      }
       const [forecastHours, todayChartRes] = await Promise.all([
         fetchWeatherForecastHours(2),
         chart(session, 'day', defaultDateForPeriod('day'), 330).catch(() => null),
       ])
       const todayActualHours = extractCompletedHourlyPv(todayChartRes?.data?.curve || [])
       const mlBase = resolveMlBase(request)
-      let pred = await fetch(`${mlBase}/pv-forecast/predict`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ forecast_hours: forecastHours, today_actual_hours: todayActualHours }),
-      }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+      const predictReq = () =>
+        fetch(`${mlBase}/pv-forecast/predict`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ forecast_hours: forecastHours, today_actual_hours: todayActualHours }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+
+      let pred = await predictReq()
       if (!pred || !pred.model_trained) {
-        const trained = await trainAndPredictHourlyPv(session, request, 7, null, forecastHours, todayActualHours).catch(() => null)
+        const restored = await restoreModelFromD1(mlBase).catch(() => false)
+        if (restored) {
+          pred = await predictReq()
+        }
+      }
+      if (!pred || !pred.model_trained) {
+        const trained = await trainFromD1AndSunways(session, request, {
+          fromDate: '2026-11-23',
+          includeLiveToday: true,
+        }).catch(() => null)
         if (trained?.prediction) pred = trained.prediction
       }
       if (!pred) {
@@ -1147,30 +1181,342 @@ async function fetchWeatherHistoryDay(dateStr) {
   }
 }
 
+const CF_WORKER_URL = (process.env.CF_WORKER_URL || 'https://manipay-weather-d1-sync.arushan-offic.workers.dev').replace(/\/+$/, '')
+
+function cfHeaders() {
+  const headers = { 'Content-Type': 'application/json' }
+  if (process.env.MIGRATOR_SECRET) {
+    headers['x-cron-secret'] = process.env.MIGRATOR_SECRET
+  }
+  return headers
+}
+
+async function fetchOpenMeteoForecastHours(pastDays = 2, forecastDays = 2) {
+  const byDateHour = new Map()
+  try {
+    const params = new URLSearchParams({
+      latitude: '9.7269',
+      longitude: '79.9917',
+      hourly: [
+        'temperature_2m',
+        'relative_humidity_2m',
+        'precipitation',
+        'cloud_cover',
+        'cloud_cover_low',
+        'cloud_cover_mid',
+        'cloud_cover_high',
+        'shortwave_radiation',
+        'direct_radiation',
+        'diffuse_radiation',
+        'sunshine_duration',
+        'is_day',
+      ].join(','),
+      timezone: 'Asia/Colombo',
+      past_days: String(pastDays),
+      forecast_days: String(forecastDays),
+    })
+    const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`)
+    if (!res.ok) return byDateHour
+    const data = await res.json()
+    const h = data?.hourly || {}
+    const times = h.time || []
+    for (let i = 0; i < times.length; i += 1) {
+      const dateHour = String(times[i] || '').replace('T', ' ').slice(0, 13) + ':00'
+      const hr = Number(dateHour.slice(11, 13))
+      byDateHour.set(dateHour, {
+        date_hour: dateHour,
+        hour: hr,
+        temp_c: Number(h.temperature_2m?.[i] ?? 28),
+        humidity: Number(h.relative_humidity_2m?.[i] ?? 75),
+        precip_mm: Number(h.precipitation?.[i] ?? 0),
+        cloud_pct: Number(h.cloud_cover?.[i] ?? 0),
+        cloud_cover_low: Number(h.cloud_cover_low?.[i] ?? h.cloud_cover?.[i] ?? 0),
+        cloud_cover_mid: Number(h.cloud_cover_mid?.[i] ?? h.cloud_cover?.[i] ?? 0),
+        cloud_cover_high: Number(h.cloud_cover_high?.[i] ?? h.cloud_cover?.[i] ?? 0),
+        shortwave_radiation: Number(h.shortwave_radiation?.[i] ?? 0),
+        direct_radiation: Number(h.direct_radiation?.[i] ?? 0),
+        diffuse_radiation: Number(h.diffuse_radiation?.[i] ?? 0),
+        sunshine_duration: Number(h.sunshine_duration?.[i] ?? 0),
+        is_day: Boolean(h.is_day?.[i] ?? (hr >= 6 && hr <= 18)),
+      })
+    }
+  } catch {
+    // ignore Open-Meteo transient failure
+  }
+  return byDateHour
+}
+
 async function fetchWeatherForecastHours(days = 2) {
   const key = process.env.WEATHERAPI_KEY || ''
-  if (!key) return []
   const q = process.env.WEATHERAPI_LOCATION || 'Manipay,Jaffna,Sri Lanka'
-  try {
-    const res = await fetch(
-      `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
-    )
-    if (!res.ok) return []
-    const jsonData = await res.json()
-    const fdays = jsonData?.forecast?.forecastday || []
+  const [omMap, waJson] = await Promise.all([
+    fetchOpenMeteoForecastHours(0, days),
+    key
+      ? fetch(
+        `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+      : Promise.resolve(null),
+  ])
+
+  const fdays = waJson?.forecast?.forecastday || []
+  if (fdays.length > 0) {
     return fdays.flatMap((fd) =>
-      (fd.hour || []).map((h) => ({
-        date_hour: String(h.time || '').slice(0, 13) + ':00',
-        hour: Number(String(h.time || '').slice(11, 13)),
-        cloud_pct: Number(h.cloud ?? 0),
-        precip_mm: Number(h.precip_mm ?? 0),
-        temp_c: Number(h.temp_c ?? 28),
-        uv: Number(h.uv ?? 0),
-        is_day: Boolean(h.is_day),
-      })),
+      (fd.hour || []).map((h) => {
+        const dateHour = String(h.time || '').slice(0, 13) + ':00'
+        const om = omMap.get(dateHour)
+        return {
+          date_hour: dateHour,
+          hour: Number(String(h.time || '').slice(11, 13)),
+          cloud_pct: Number(h.cloud ?? om?.cloud_pct ?? 0),
+          cloud_cover_low: om?.cloud_cover_low ?? Number(h.cloud ?? 0),
+          cloud_cover_mid: om?.cloud_cover_mid ?? Number(h.cloud ?? 0),
+          cloud_cover_high: om?.cloud_cover_high ?? Number(h.cloud ?? 0),
+          shortwave_radiation: om?.shortwave_radiation ?? 0,
+          direct_radiation: om?.direct_radiation ?? 0,
+          diffuse_radiation: om?.diffuse_radiation ?? 0,
+          sunshine_duration: om?.sunshine_duration ?? 0,
+          humidity: Number(h.humidity ?? om?.humidity ?? 75),
+          precip_mm: Number(h.precip_mm ?? om?.precip_mm ?? 0),
+          temp_c: Number(h.temp_c ?? om?.temp_c ?? 28),
+          uv: Number(h.uv ?? 0),
+          is_day: Boolean(h.is_day),
+        }
+      }),
     )
+  }
+  return Array.from(omMap.values()).map((om) => ({ ...om, uv: om.shortwave_radiation / 100 }))
+}
+
+async function fetchD1All(fromDate = '2026-11-23') {
+  const res = await fetch(`${CF_WORKER_URL}/d1/all?from=${encodeURIComponent(fromDate)}`, {
+    headers: cfHeaders(),
+  })
+  if (!res.ok) {
+    throw new Error(`Cloudflare D1 /d1/all failed (${res.status})`)
+  }
+  return res.json()
+}
+
+async function restoreModelFromD1(mlBase) {
+  const res = await fetch(`${CF_WORKER_URL}/d1/model?name=hourly_pv_ensemble`, {
+    headers: cfHeaders(),
+  })
+  if (!res.ok) return false
+  const data = await res.json().catch(() => null)
+  let state = data?.state || null
+  if (!state && data?.model?.state_json) {
+    state = typeof data.model.state_json === 'string'
+      ? JSON.parse(data.model.state_json)
+      : data.model.state_json
+  }
+  if (!state?.model_trained) return false
+  const imp = await fetch(`${mlBase}/pv-forecast/import-model`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ state }),
+  })
+  return imp.ok
+}
+
+async function saveModelToD1(mlBase) {
+  try {
+    const exp = await fetch(`${mlBase}/pv-forecast/export-model`)
+    if (!exp.ok) return false
+    const state = await exp.json()
+    if (!state?.model_trained) return false
+    const res = await fetch(`${CF_WORKER_URL}/d1/model`, {
+      method: 'POST',
+      headers: cfHeaders(),
+      body: JSON.stringify({ model_name: 'hourly_pv_ensemble', state_json: JSON.stringify(state) }),
+    })
+    return res.ok
   } catch {
-    return []
+    return false
+  }
+}
+
+function listDatesBetween(fromDate, toDate) {
+  const dates = []
+  let cur = new Date(`${fromDate}T00:00:00Z`)
+  const end = new Date(`${toDate}T00:00:00Z`)
+  while (cur <= end) {
+    dates.push(cur.toISOString().slice(0, 10))
+    cur = new Date(cur.getTime() + 86_400_000)
+  }
+  return dates
+}
+
+async function trainFromD1AndSunways(activeSession, request, { fromDate = '2026-11-23', includeLiveToday = true } = {}) {
+  const mlBase = resolveMlBase(request)
+  const sl = colomboDateParts()
+  const todayStr = sl.dateStr
+  const curHour = Number(sl.hour)
+  const curDateHour = `${todayStr} ${String(curHour).padStart(2, '0')}:00`
+
+  const d1 = await fetchD1All(fromDate)
+  const wxByDateHour = new Map()
+  for (const wh of d1.weather_hourly || []) {
+    wxByDateHour.set(wh.date_hour, {
+      date_hour: wh.date_hour,
+      hour: Number(wh.hour),
+      cloud_pct: Number(wh.cloud ?? 0),
+      precip_mm: Number(wh.precip_mm ?? 0),
+      temp_c: Number(wh.temp_c ?? 28),
+      humidity: Number(wh.humidity ?? 75),
+      uv: Number(wh.uv ?? 0),
+      is_day: Boolean(wh.is_day),
+    })
+  }
+  for (const om of d1.weather_openmeteo_hourly || []) {
+    const existing = wxByDateHour.get(om.date_hour) || {
+      date_hour: om.date_hour,
+      hour: Number(om.hour),
+      cloud_pct: Number(om.cloud_cover ?? 0),
+      precip_mm: Number(om.precipitation ?? 0),
+      temp_c: Number(om.temperature_2m ?? 28),
+      humidity: Number(om.relative_humidity_2m ?? 75),
+      uv: Number(om.shortwave_radiation ?? 0) / 100,
+      is_day: Boolean(om.is_day),
+    }
+    wxByDateHour.set(om.date_hour, {
+      ...existing,
+      cloud_cover_low: Number(om.cloud_cover_low ?? existing.cloud_pct ?? 0),
+      cloud_cover_mid: Number(om.cloud_cover_mid ?? existing.cloud_pct ?? 0),
+      cloud_cover_high: Number(om.cloud_cover_high ?? existing.cloud_pct ?? 0),
+      shortwave_radiation: Number(om.shortwave_radiation ?? 0),
+      direct_radiation: Number(om.direct_radiation ?? 0),
+      diffuse_radiation: Number(om.diffuse_radiation ?? 0),
+      sunshine_duration: Number(om.sunshine_duration ?? 0),
+      humidity: Number(om.relative_humidity_2m ?? existing.humidity ?? 75),
+    })
+  }
+
+  // Hybrid rule: on Manual Train or Live Intraday adaptation, fetch live gap data
+  // between the last D1 date and current Colombo triggered hour.
+  if (includeLiveToday) {
+    const key = process.env.WEATHERAPI_KEY || ''
+    const q = process.env.WEATHERAPI_LOCATION || 'Manipay,Jaffna,Sri Lanka'
+    const [omPastMap, waLive] = await Promise.all([
+      fetchOpenMeteoForecastHours(2, 1),
+      key
+        ? fetch(
+          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: '2', aqi: 'no', alerts: 'no' })}`,
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+        : Promise.resolve(null),
+    ])
+    for (const fd of waLive?.forecast?.forecastday || []) {
+      for (const h of fd.hour || []) {
+        const dh = String(h.time || '').slice(0, 13) + ':00'
+        if (dh > curDateHour) continue
+        if (!wxByDateHour.has(dh) || dh.startsWith(todayStr)) {
+          const om = omPastMap.get(dh)
+          wxByDateHour.set(dh, {
+            date_hour: dh,
+            hour: Number(String(h.time || '').slice(11, 13)),
+            cloud_pct: Number(h.cloud ?? om?.cloud_pct ?? 0),
+            cloud_cover_low: om?.cloud_cover_low ?? Number(h.cloud ?? 0),
+            cloud_cover_mid: om?.cloud_cover_mid ?? Number(h.cloud ?? 0),
+            cloud_cover_high: om?.cloud_cover_high ?? Number(h.cloud ?? 0),
+            shortwave_radiation: om?.shortwave_radiation ?? 0,
+            direct_radiation: om?.direct_radiation ?? 0,
+            diffuse_radiation: om?.diffuse_radiation ?? 0,
+            sunshine_duration: om?.sunshine_duration ?? 0,
+            humidity: Number(h.humidity ?? om?.humidity ?? 75),
+            precip_mm: Number(h.precip_mm ?? om?.precip_mm ?? 0),
+            temp_c: Number(h.temp_c ?? om?.temp_c ?? 28),
+            uv: Number(h.uv ?? 0),
+            is_day: Boolean(h.is_day),
+          })
+        }
+      }
+    }
+    for (const [dh, om] of omPastMap.entries()) {
+      if (dh <= curDateHour && !wxByDateHour.has(dh)) {
+        wxByDateHour.set(dh, { ...om, uv: om.shortwave_radiation / 100 })
+      }
+    }
+  }
+
+  const dates = listDatesBetween(fromDate, todayStr)
+  const dayCurvesMap = new Map()
+  const batchSize = 4
+  for (let i = 0; i < dates.length; i += batchSize) {
+    const batch = dates.slice(i, i + batchSize)
+    const curves = await Promise.all(
+      batch.map((dateStr) =>
+        chart(activeSession, 'day', dateStr, 330)
+          .then((r) => ({ dateStr, curve: r?.data?.curve || [] }))
+          .catch(() => ({ dateStr, curve: [] })),
+      ),
+    )
+    for (const { dateStr, curve } of curves) {
+      dayCurvesMap.set(dateStr, curve)
+    }
+  }
+
+  const samples = []
+  for (const dateStr of dates) {
+    const curve = dayCurvesMap.get(dateStr) || []
+    if (!curve.length) continue
+    const pvByHour = new Map()
+    for (const pt of curve) {
+      const ts = String(pt.dateStamp || pt.date || '')
+      let hr = null
+      if (/^\d{10,13}$/.test(ts)) {
+        const dt = new Date(ts.length === 10 ? Number(ts) * 1000 : Number(ts))
+        hr = Number(colomboDateParts(dt).hour)
+      } else {
+        const m = ts.match(/(\d{2}):\d{2}/)
+        if (m) hr = Number(m[1])
+      }
+      if (hr === null || !Number.isFinite(hr)) continue
+      if (dateStr === todayStr && hr >= curHour) continue
+      if (!pvByHour.has(hr)) pvByHour.set(hr, [])
+      pvByHour.get(hr).push(Number(pt.power ?? 0))
+    }
+    for (const [hr, vals] of pvByHour.entries()) {
+      const dh = `${dateStr} ${String(hr).padStart(2, '0')}:00`
+      const wx = wxByDateHour.get(dh)
+      if (!wx || !vals.length) continue
+      const avgPvKw = vals.reduce((a, b) => a + b, 0) / vals.length
+      samples.push({
+        ...wx,
+        actual_pv_kw: Number(avgPvKw.toFixed(3)),
+      })
+    }
+  }
+
+  const forecastHours = await fetchWeatherForecastHours(2)
+  const todayActualHours = extractCompletedHourlyPv(dayCurvesMap.get(todayStr) || [])
+  const trainRes = await fetch(`${mlBase}/pv-forecast/train`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      samples,
+      forecast_hours: forecastHours,
+      today_actual_hours: todayActualHours,
+    }),
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)
+
+  if (trainRes?.trained?.model_trained) {
+    await saveModelToD1(mlBase)
+  }
+
+  return {
+    source: includeLiveToday ? 'd1+live' : 'd1',
+    from_date: fromDate,
+    to_date: todayStr,
+    d1_daily_rows: (d1.weather_daily || []).length,
+    d1_hourly_rows: (d1.weather_hourly || []).length,
+    d1_openmeteo_rows: (d1.weather_openmeteo_hourly || []).length,
+    trained_sample_count: samples.length,
+    ...trainRes,
   }
 }
 

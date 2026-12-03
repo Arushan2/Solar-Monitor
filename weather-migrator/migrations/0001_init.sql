@@ -97,3 +97,9 @@ CREATE TABLE IF NOT EXISTS weather_openmeteo_hourly (
 );
 
 CREATE INDEX IF NOT EXISTS idx_weather_openmeteo_date ON weather_openmeteo_hourly(date);
+
+CREATE TABLE IF NOT EXISTS ml_models (
+  model_name TEXT PRIMARY KEY,
+  state_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
