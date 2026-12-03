@@ -1208,6 +1208,12 @@ async function fetchWeatherHistoryDay(dateStr) {
 }
 
 const CF_WORKER_URL = (process.env.CF_WORKER_URL || 'https://manipay-weather-d1-sync.arushan-offic.workers.dev').replace(/\/+$/, '')
+const SITE_LAT_DEG = process.env.SITE_LAT_DEG || '9.7269'
+const SITE_LNG_DEG = process.env.SITE_LNG_DEG || '79.9917'
+const PV_TILT_DEG = process.env.PV_TILT_DEG || '8'
+const PV_AZIMUTH_COMPASS_DEG = Number(process.env.PV_AZIMUTH_DEG || '315')
+const OPEN_METEO_AZIMUTH = String(((PV_AZIMUTH_COMPASS_DEG - 180 + 540) % 360) - 180)
+const ML_TRAIN_FROM_DATE = process.env.ML_TRAIN_FROM_DATE || '2026-11-23'
 
 function cfHeaders() {
   const headers = { 'Content-Type': 'application/json' }
@@ -1221,8 +1227,10 @@ async function fetchOpenMeteoForecastHours(pastDays = 2, forecastDays = 2) {
   const byDateHour = new Map()
   try {
     const params = new URLSearchParams({
-      latitude: '9.7269',
-      longitude: '79.9917',
+      latitude: SITE_LAT_DEG,
+      longitude: SITE_LNG_DEG,
+      tilt: PV_TILT_DEG,
+      azimuth: OPEN_METEO_AZIMUTH,
       hourly: [
         'temperature_2m',
         'relative_humidity_2m',
@@ -1231,7 +1239,10 @@ async function fetchOpenMeteoForecastHours(pastDays = 2, forecastDays = 2) {
         'cloud_cover_low',
         'cloud_cover_mid',
         'cloud_cover_high',
+        'wind_speed_10m',
         'shortwave_radiation',
+        'global_tilted_irradiance',
+        'terrestrial_radiation',
         'direct_radiation',
         'diffuse_radiation',
         'sunshine_duration',
@@ -1249,6 +1260,7 @@ async function fetchOpenMeteoForecastHours(pastDays = 2, forecastDays = 2) {
     for (let i = 0; i < times.length; i += 1) {
       const dateHour = String(times[i] || '').replace('T', ' ').slice(0, 13) + ':00'
       const hr = Number(dateHour.slice(11, 13))
+      const sw = Number(h.shortwave_radiation?.[i] ?? 0)
       byDateHour.set(dateHour, {
         date_hour: dateHour,
         hour: hr,
@@ -1259,7 +1271,10 @@ async function fetchOpenMeteoForecastHours(pastDays = 2, forecastDays = 2) {
         cloud_cover_low: Number(h.cloud_cover_low?.[i] ?? h.cloud_cover?.[i] ?? 0),
         cloud_cover_mid: Number(h.cloud_cover_mid?.[i] ?? h.cloud_cover?.[i] ?? 0),
         cloud_cover_high: Number(h.cloud_cover_high?.[i] ?? h.cloud_cover?.[i] ?? 0),
-        shortwave_radiation: Number(h.shortwave_radiation?.[i] ?? 0),
+        wind_speed_10m: Number(h.wind_speed_10m?.[i] ?? 0),
+        shortwave_radiation: sw,
+        global_tilted_irradiance: Number(h.global_tilted_irradiance?.[i] ?? sw),
+        terrestrial_radiation: Number(h.terrestrial_radiation?.[i] ?? 1000),
         direct_radiation: Number(h.direct_radiation?.[i] ?? 0),
         diffuse_radiation: Number(h.diffuse_radiation?.[i] ?? 0),
         sunshine_duration: Number(h.sunshine_duration?.[i] ?? 0),
@@ -1279,10 +1294,10 @@ async function fetchWeatherForecastHours(days = 2) {
     fetchOpenMeteoForecastHours(0, days + 2),
     key
       ? fetch(
-          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
-        )
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
+        `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
       : Promise.resolve(null),
   ])
 
@@ -1292,6 +1307,7 @@ async function fetchWeatherForecastHours(days = 2) {
       (fd.hour || []).map((h) => {
         const dateHour = String(h.time || '').slice(0, 13) + ':00'
         const om = omMap.get(dateHour)
+        const sw = om?.shortwave_radiation ?? 0
         return {
           date_hour: dateHour,
           hour: Number(String(h.time || '').slice(11, 13)),
@@ -1299,7 +1315,10 @@ async function fetchWeatherForecastHours(days = 2) {
           cloud_cover_low: om?.cloud_cover_low ?? Number(h.cloud ?? 0),
           cloud_cover_mid: om?.cloud_cover_mid ?? Number(h.cloud ?? 0),
           cloud_cover_high: om?.cloud_cover_high ?? Number(h.cloud ?? 0),
-          shortwave_radiation: om?.shortwave_radiation ?? 0,
+          wind_speed_10m: om?.wind_speed_10m ?? Number(h.wind_kph ?? 0) / 3.6,
+          shortwave_radiation: sw,
+          global_tilted_irradiance: om?.global_tilted_irradiance ?? sw,
+          terrestrial_radiation: om?.terrestrial_radiation ?? 1000,
           direct_radiation: om?.direct_radiation ?? 0,
           diffuse_radiation: om?.diffuse_radiation ?? 0,
           sunshine_duration: om?.sunshine_duration ?? 0,
@@ -1374,7 +1393,7 @@ function listDatesBetween(fromDate, toDate) {
   return dates
 }
 
-async function trainFromD1AndSunways(activeSession, request, { fromDate = '2026-11-23', includeLiveToday = true } = {}) {
+async function trainFromD1AndSunways(activeSession, request, { fromDate = ML_TRAIN_FROM_DATE, includeLiveToday = true } = {}) {
   const mlBase = resolveMlBase(request)
   const sl = colomboDateParts()
   const todayStr = sl.dateStr
@@ -1411,7 +1430,10 @@ async function trainFromD1AndSunways(activeSession, request, { fromDate = '2026-
       cloud_cover_low: Number(om.cloud_cover_low ?? existing.cloud_pct ?? 0),
       cloud_cover_mid: Number(om.cloud_cover_mid ?? existing.cloud_pct ?? 0),
       cloud_cover_high: Number(om.cloud_cover_high ?? existing.cloud_pct ?? 0),
+      wind_speed_10m: Number(om.wind_speed_10m ?? 0),
       shortwave_radiation: Number(om.shortwave_radiation ?? 0),
+      global_tilted_irradiance: Number(om.shortwave_radiation ?? 0),
+      terrestrial_radiation: Number(om.terrestrial_radiation ?? 1000),
       direct_radiation: Number(om.direct_radiation ?? 0),
       diffuse_radiation: Number(om.diffuse_radiation ?? 0),
       sunshine_duration: Number(om.sunshine_duration ?? 0),
@@ -1428,10 +1450,10 @@ async function trainFromD1AndSunways(activeSession, request, { fromDate = '2026-
       fetchOpenMeteoForecastHours(2, 1),
       key
         ? fetch(
-            `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: '2', aqi: 'no', alerts: 'no' })}`,
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
+          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: '2', aqi: 'no', alerts: 'no' })}`,
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
         : Promise.resolve(null),
     ])
     for (const fd of waLive?.forecast?.forecastday || []) {
@@ -1447,7 +1469,10 @@ async function trainFromD1AndSunways(activeSession, request, { fromDate = '2026-
             cloud_cover_low: om?.cloud_cover_low ?? Number(h.cloud ?? 0),
             cloud_cover_mid: om?.cloud_cover_mid ?? Number(h.cloud ?? 0),
             cloud_cover_high: om?.cloud_cover_high ?? Number(h.cloud ?? 0),
+            wind_speed_10m: om?.wind_speed_10m ?? Number(h.wind_kph ?? 0) / 3.6,
             shortwave_radiation: om?.shortwave_radiation ?? 0,
+            global_tilted_irradiance: om?.global_tilted_irradiance ?? om?.shortwave_radiation ?? 0,
+            terrestrial_radiation: om?.terrestrial_radiation ?? 1000,
             direct_radiation: om?.direct_radiation ?? 0,
             diffuse_radiation: om?.diffuse_radiation ?? 0,
             sunshine_duration: om?.sunshine_duration ?? 0,
@@ -1485,10 +1510,12 @@ async function trainFromD1AndSunways(activeSession, request, { fromDate = '2026-
   }
 
   const samples = []
+  let curtailedSkipped = 0
   for (const dateStr of dates) {
     const curve = dayCurvesMap.get(dateStr) || []
     if (!curve.length) continue
     const pvByHour = new Map()
+    const socByHour = new Map()
     for (const pt of curve) {
       const ts = String(pt.dateStamp || pt.date || '')
       let hr = null
@@ -1503,12 +1530,22 @@ async function trainFromD1AndSunways(activeSession, request, { fromDate = '2026-
       if (dateStr === todayStr && hr >= curHour) continue
       if (!pvByHour.has(hr)) pvByHour.set(hr, [])
       pvByHour.get(hr).push(Number(pt.power ?? 0))
+      if (pt.soc !== undefined && pt.soc !== null && Number.isFinite(Number(pt.soc))) {
+        if (!socByHour.has(hr)) socByHour.set(hr, [])
+        socByHour.get(hr).push(Number(pt.soc))
+      }
     }
     for (const [hr, vals] of pvByHour.entries()) {
       const dh = `${dateStr} ${String(hr).padStart(2, '0')}:00`
       const wx = wxByDateHour.get(dh)
       if (!wx || !vals.length) continue
       const avgPvKw = vals.reduce((a, b) => a + b, 0) / vals.length
+      const socVals = socByHour.get(hr) || []
+      const avgSoc = socVals.length ? socVals.reduce((a, b) => a + b, 0) / socVals.length : null
+      if (avgSoc !== null && avgSoc >= 98 && (wx.shortwave_radiation ?? 0) >= 400 && avgPvKw < 1.5) {
+        curtailedSkipped += 1
+        continue
+      }
       samples.push({
         ...wx,
         actual_pv_kw: Number(avgPvKw.toFixed(3)),

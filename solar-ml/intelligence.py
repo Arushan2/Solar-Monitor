@@ -6,16 +6,17 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import numpy as np
 
-# Hardware & Site Constants (STH-3~6KTL-LS-P Manual + Site Profile)
-INVERTER_MODEL = "STH-5KTL-LS-P"
-INVERTER_MAX_POWER_W = 5000.0
-PV_CAPACITY_KW = 5.8
+# Hardware & Site Constants (configurable via env vars; defaults for Manipay, Jaffna STH-5KTL-LS-P)
+INVERTER_MODEL = os.getenv("INVERTER_MODEL", "STH-5KTL-LS-P")
+INVERTER_MAX_POWER_W = float(os.getenv("INVERTER_MAX_POWER_W", "5000.0"))
+PV_CAPACITY_KW = float(os.getenv("PV_CAPACITY_KW", "5.8"))
 BATTERY_CAPACITY_KWH = 16.0
 BATTERY_EFFICIENCY_ROUNDTRIP = 0.947
 ETA_ONE_WAY = math.sqrt(BATTERY_EFFICIENCY_ROUNDTRIP)  # ~0.9731
@@ -568,13 +569,15 @@ class MLState:
         }
 
 
-SITE_LAT_DEG = 9.6615
-SITE_LNG_DEG = 80.0255
-INVERTER_MAX_AC_KW = 5.0
+SITE_LAT_DEG = float(os.getenv("SITE_LAT_DEG", "9.7269"))
+SITE_LNG_DEG = float(os.getenv("SITE_LNG_DEG", "79.9917"))
+PV_TILT_DEG = float(os.getenv("PV_TILT_DEG", "8.0"))
+PV_AZIMUTH_DEG = float(os.getenv("PV_AZIMUTH_DEG", "315.0"))  # Compass degrees: 0=N, 90=E, 180=S, 270=W, 315=NW
+INVERTER_MAX_AC_KW = float(os.getenv("INVERTER_MAX_AC_KW", "5.0"))
 
 
 def clear_sky_pv_kw(date_str: str, hour_float: float, temp_c: float = 29.0) -> float:
-    """Physical clear-sky PV estimate (kW) for Manipay, Jaffna (9.6615N, 80.0255E) capped at 5 kW AC."""
+    """Physical tilted POA clear-sky PV estimate (kW) for site lat/lng, tilt, and azimuth."""
     if hour_float < 5.75 or hour_float > 18.5:
         return 0.0
     try:
@@ -590,9 +593,24 @@ def clear_sky_pv_kw(date_str: str, hour_float: float, temp_c: float = 29.0) -> f
     sin_elev = math.sin(lat) * math.sin(decl) + math.cos(lat) * math.cos(decl) * math.cos(hour_angle)
     if sin_elev <= 0.02:
         return 0.0
+
+    # Plane-of-Array (POA) incidence factor for panel tilt & compass azimuth (North-East-Up dot product)
+    sin_zen = math.sqrt(max(1e-8, 1.0 - sin_elev * sin_elev))
+    s_n = math.sin(decl) * math.cos(lat) - math.cos(decl) * math.sin(lat) * math.cos(hour_angle)
+    s_e = -math.cos(decl) * math.sin(hour_angle)
+    s_u = sin_elev
+    tilt_rad = math.radians(PV_TILT_DEG)
+    az_rad = math.radians(PV_AZIMUTH_DEG)
+    p_n = math.sin(tilt_rad) * math.cos(az_rad)
+    p_e = math.sin(tilt_rad) * math.sin(az_rad)
+    p_u = math.cos(tilt_rad)
+    # Normalize horizontal sun components only if needed (s_n^2 + s_e^2 == sin_zen^2 already)
+    cos_aoi = max(0.0, p_n * s_n + p_e * s_e + p_u * s_u)
+    poa_ratio = max(0.55, min(1.25, 0.85 * (cos_aoi / max(0.15, sin_elev)) + 0.15))
+
     # Air-mass & temperature derating (~-0.38%/C above 25C)
     temp_factor = max(0.82, min(1.04, 1.0 - 0.0038 * (temp_c - 25.0)))
-    dc_kw = PV_CAPACITY_KW * (sin_elev ** 1.15) * temp_factor
+    dc_kw = PV_CAPACITY_KW * (sin_elev ** 1.15) * poa_ratio * temp_factor
     return min(INVERTER_MAX_AC_KW, max(0.0, dc_kw))
 
 
@@ -609,6 +627,8 @@ class HourlyPVForecaster:
     stumps: list[dict[str, float]] | None = None
     y_mean: float = 1.0
     gamma: float = 0.15
+    lam: float = 0.25
+    kr_weight: float = 0.55
     hour_shade: dict[int, float] | None = None
     accuracy_pct: float | None = None
     mae_kw: float | None = None
@@ -639,6 +659,10 @@ class HourlyPVForecaster:
         hour = float(row.get("hour", 12))
         rad = 2.0 * math.pi * (hour / 24.0)
         sw = max(0.0, float(row.get("shortwave_radiation", row.get("shortwave_rad_wm2", 0.0)) or 0.0))
+        gti = max(0.0, float(row.get("global_tilted_irradiance", sw) or sw))
+        terr = max(100.0, float(row.get("terrestrial_radiation", 1000.0) or 1000.0))
+        kt = max(0.0, min(1.1, sw / terr)) if sw > 0 else 0.0
+        wind = max(0.0, float(row.get("wind_speed_10m", 0.0) or 0.0))
         dr = max(0.0, float(row.get("direct_radiation", row.get("direct_rad_wm2", 0.0)) or 0.0))
         df = max(0.0, float(row.get("diffuse_radiation", row.get("diffuse_rad_wm2", 0.0)) or 0.0))
         sun_dur = max(0.0, float(row.get("sunshine_duration", row.get("sunshine_duration_s", 0.0)) or 0.0))
@@ -656,6 +680,8 @@ class HourlyPVForecaster:
             math.sin(rad),
             math.cos(rad),
             min(1.2, sw / 1000.0),
+            min(1.2, gti / 1000.0),
+            kt,
             min(1.2, dr / 1000.0),
             min(1.2, df / 600.0),
             min(1.0, sun_dur / 3600.0),
@@ -665,6 +691,7 @@ class HourlyPVForecaster:
             c_high,
             min(1.0, precip / 5.0),
             temp,
+            min(1.5, wind / 15.0),
             hum,
             uv,
             is_shade,
@@ -797,12 +824,67 @@ class HourlyPVForecaster:
             self.gamma = 1.0 / max(1.0, med_d2)
             K = np.exp(-self.gamma * d2)
 
-            # Recency-weighted Kernel Ridge solve: (W^{1/2} K W^{1/2} + lam I) beta = W^{1/2} y
+            # Recency-weighted Kernel Ridge solve + Leave-One-Day-Out CV auto-tuning
             w = np.array([math.exp(-0.08 * age) for _, _, _, age in day_samples], dtype=float)
             sw = np.sqrt(w)
+            base_kw = np.array([cs * self.hour_shade.get(int(r.get("hour", 12)), 0.9) for r, cs, _, _ in day_samples], dtype=float)
+            actuals = np.array([max(0.0, float(r.get("actual_pv_kw", 0.0))) for r, _, _, _ in day_samples], dtype=float)
+
+            best_lam = 0.25
+            best_kr_w = 0.55
+            cv_mae_kw: float | None = None
+            sample_dates = [str(r.get("date_hour", ""))[:10] for r, _, _, _ in day_samples]
+            eval_dates = sorted(set(sample_dates))[-10:]
+            if len(eval_dates) >= 3 and len(day_samples) >= 12:
+                stump_oof = np.zeros(len(day_samples), dtype=float)
+                oof_mask = np.zeros(len(day_samples), dtype=bool)
+                for val_d in eval_dates:
+                    val_idx = np.array([i for i, d in enumerate(sample_dates) if d == val_d], dtype=int)
+                    tr_idx = np.array([i for i, d in enumerate(sample_dates) if d != val_d], dtype=int)
+                    if len(tr_idx) < 6 or len(val_idx) == 0:
+                        continue
+                    oof_mask[val_idx] = True
+                    y_tr_mean = float(np.mean(y[tr_idx]))
+                    stumps_tr = self._fit_boosted_stumps(X[tr_idx], y[tr_idx] - y_tr_mean, w[tr_idx], n_estimators=35, lr=0.12)
+                    if stumps_tr:
+                        out_s = np.zeros(len(val_idx), dtype=float)
+                        X_v = X[val_idx]
+                        for s in stumps_tr:
+                            col = X_v[:, int(s["feat"])]
+                            out_s += np.where(col <= float(s["thresh"]), float(s["left_val"]), float(s["right_val"]))
+                        stump_oof[val_idx] = out_s + y_tr_mean
+                    else:
+                        stump_oof[val_idx] = y_tr_mean
+
+                best_cv_mae = float("inf")
+                for cand_lam in (0.05, 0.15, 0.35, 0.75, 1.5):
+                    kr_oof = np.zeros(len(day_samples), dtype=float)
+                    for val_d in eval_dates:
+                        val_idx = np.array([i for i, d in enumerate(sample_dates) if d == val_d], dtype=int)
+                        tr_idx = np.array([i for i, d in enumerate(sample_dates) if d != val_d], dtype=int)
+                        if len(tr_idx) < 6 or len(val_idx) == 0:
+                            continue
+                        y_tr_mean = float(np.mean(y[tr_idx]))
+                        sw_tr = sw[tr_idx]
+                        K_tr = (sw_tr[:, None] * K[np.ix_(tr_idx, tr_idx)]) * sw_tr[None, :]
+                        beta_tr = np.linalg.solve(K_tr + cand_lam * np.eye(len(tr_idx)), sw_tr * (y[tr_idx] - y_tr_mean))
+                        alpha_tr = sw_tr * beta_tr
+                        kr_oof[val_idx] = K[np.ix_(val_idx, tr_idx)] @ alpha_tr + y_tr_mean
+
+                    for cand_kw in (0.25, 0.45, 0.55, 0.70, 0.85):
+                        blend_mult = np.clip(cand_kw * kr_oof[oof_mask] + (1.0 - cand_kw) * stump_oof[oof_mask], 0.1, 1.3)
+                        cv_preds = np.clip(blend_mult * base_kw[oof_mask], 0.0, INVERTER_MAX_AC_KW)
+                        c_mae = float(np.mean(np.abs(actuals[oof_mask] - cv_preds)))
+                        if c_mae < best_cv_mae:
+                            best_cv_mae = c_mae
+                            best_lam = cand_lam
+                            best_kr_w = cand_kw
+                cv_mae_kw = round(best_cv_mae, 3)
+
+            self.lam = best_lam
+            self.kr_weight = best_kr_w
             K_w = (sw[:, None] * K) * sw[None, :]
-            lam = 0.25
-            beta = np.linalg.solve(K_w + lam * np.eye(len(Z)), sw * y_centered)
+            beta = np.linalg.solve(K_w + self.lam * np.eye(len(Z)), sw * y_centered)
             self.alpha = sw * beta
 
             # Pure-NumPy Boosted Decision Stumps ensemble member
@@ -810,13 +892,8 @@ class HourlyPVForecaster:
 
             kr_mult = K @ self.alpha + self.y_mean
             stump_mult = self._predict_stumps_vec(X) + self.y_mean
-            preds_mult = np.clip(0.55 * kr_mult + 0.45 * stump_mult, 0.1, 1.3)
-            preds = np.clip(
-                preds_mult * np.array([cs * self.hour_shade.get(int(r.get("hour", 12)), 0.9) for r, cs, _, _ in day_samples], dtype=float),
-                0.0,
-                INVERTER_MAX_AC_KW,
-            )
-            actuals = np.array([max(0.0, float(r.get("actual_pv_kw", 0.0))) for r, _, _, _ in day_samples], dtype=float)
+            preds_mult = np.clip(self.kr_weight * kr_mult + (1.0 - self.kr_weight) * stump_mult, 0.1, 1.3)
+            preds = np.clip(preds_mult * base_kw, 0.0, INVERTER_MAX_AC_KW)
             mae = float(np.mean(np.abs(actuals - preds)))
             mean_act = max(0.5, float(np.mean(actuals)))
             self.mae_kw = round(mae, 3)
@@ -827,6 +904,7 @@ class HourlyPVForecaster:
             self.stumps = None
             self.mae_kw = None
             self.accuracy_pct = None
+            cv_mae_kw = None
 
         self.model_trained = True
         self.last_trained_at = datetime.utcnow().isoformat() + "Z"
@@ -836,6 +914,9 @@ class HourlyPVForecaster:
             "training_days": len(dates_sorted),
             "accuracy_pct": self.accuracy_pct,
             "mae_kw": self.mae_kw,
+            "cv_mae_kw": cv_mae_kw,
+            "lam": self.lam,
+            "kr_weight": self.kr_weight,
             "last_trained_at": self.last_trained_at,
         }
 
@@ -847,6 +928,8 @@ class HourlyPVForecaster:
             "mae_kw": self.mae_kw,
             "y_mean": self.y_mean,
             "gamma": self.gamma,
+            "lam": self.lam,
+            "kr_weight": self.kr_weight,
             "hour_shade": {str(k): v for k, v in (self.hour_shade or {}).items()},
             "Z_train": self.Z_train.tolist() if self.Z_train is not None else None,
             "X_mean": self.X_mean.tolist() if self.X_mean is not None else None,
@@ -872,6 +955,8 @@ class HourlyPVForecaster:
         self.mae_kw = state.get("mae_kw")
         self.y_mean = float(state.get("y_mean", 1.0))
         self.gamma = float(state.get("gamma", 0.15))
+        self.lam = float(state.get("lam", 0.25))
+        self.kr_weight = float(state.get("kr_weight", 0.55))
         hs = state.get("hour_shade") or {}
         self.hour_shade = {int(k): float(v) for k, v in hs.items()}
         self.Z_train = np.array(state["Z_train"], dtype=float) if state.get("Z_train") is not None else None
@@ -905,7 +990,7 @@ class HourlyPVForecaster:
             kr_mult = float(np.dot(k_star, self.alpha) + self.y_mean)
             if self.stumps:
                 stump_mult = float(self._predict_stumps_vec(x_row[None, :])[0] + self.y_mean)
-                mult = 0.55 * kr_mult + 0.45 * stump_mult
+                mult = self.kr_weight * kr_mult + (1.0 - self.kr_weight) * stump_mult
             else:
                 mult = kr_mult
             mult = max(0.12, min(1.30, mult))

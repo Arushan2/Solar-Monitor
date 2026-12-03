@@ -134,7 +134,7 @@ def test_hourly_pv_forecaster():
         assert t["model_trained"] is True
         assert t["training_days"] == 2
         assert fc.stumps is not None and len(fc.stumps) > 0
-        assert len(fc._design_row(rows[0])) == 16
+        assert len(fc._design_row(rows[0])) == 19
 
         forecast_in = [
             {
