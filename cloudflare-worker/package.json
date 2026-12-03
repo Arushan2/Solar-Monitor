@@ -1,0 +1,10 @@
+{
+  "name": "manipay-weather-d1-sync",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx wrangler dev --test-scheduled",
+    "deploy": "npx wrangler deploy"
+  }
+}

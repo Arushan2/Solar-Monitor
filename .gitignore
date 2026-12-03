@@ -7,6 +7,7 @@ dist/
 !.env.example
 solar-ml/.venv/
 solar-ml/data/
+weather-migrator/data/
 .pytest_cache/
 **/__pycache__/
 *.pyc

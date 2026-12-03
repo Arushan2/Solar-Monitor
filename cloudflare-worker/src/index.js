@@ -1,0 +1,124 @@
+async function syncFinishedDayToD1(env, { date = '', startHour = 12, endHour = 23 } = {}) {
+  const baseUrl = env.WEATHER_MIGRATOR_URL || 'https://manipay-weather-migrator.vercel.app/api/finished-day'
+  const url = new URL(baseUrl)
+  url.searchParams.set('startHour', String(startHour))
+  url.searchParams.set('endHour', String(endHour))
+  if (date) url.searchParams.set('date', date)
+
+  const headers = {}
+  if (env.MIGRATOR_SECRET) headers['x-cron-secret'] = env.MIGRATOR_SECRET
+
+  const res = await fetch(url.toString(), { headers })
+  if (!res.ok) {
+    throw new Error(`weather-migrator returned HTTP ${res.status}`)
+  }
+  const data = await res.json()
+  const stmts = []
+
+  if (data.daily) {
+    const d = data.daily
+    stmts.push(
+      env.DB.prepare(`
+        INSERT OR REPLACE INTO weather_daily (
+          date, location_name, region, country, lat, lon, timezone_id,
+          maxtemp_c, mintemp_c, avgtemp_c, maxwind_kph, totalprecip_mm, totalsnow_cm,
+          avgvis_km, avghumidity, daily_will_it_rain, daily_chance_of_rain, uv,
+          condition_text, condition_icon, condition_code,
+          sunrise, sunset, moonrise, moonset, moon_phase, moon_illumination,
+          raw_json, fetched_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        d.date, d.location_name, d.region, d.country, d.lat, d.lon, d.timezone_id,
+        d.maxtemp_c, d.mintemp_c, d.avgtemp_c, d.maxwind_kph, d.totalprecip_mm, d.totalsnow_cm,
+        d.avgvis_km, d.avghumidity, d.daily_will_it_rain, d.daily_chance_of_rain, d.uv,
+        d.condition_text, d.condition_icon, d.condition_code,
+        d.sunrise, d.sunset, d.moonrise, d.moonset, d.moon_phase, d.moon_illumination,
+        d.raw_json, d.fetched_at,
+      ),
+    )
+  }
+
+  for (const h of data.hourly_weatherapi || []) {
+    stmts.push(
+      env.DB.prepare(`
+        INSERT OR REPLACE INTO weather_hourly (
+          date_hour, date, hour, time_epoch,
+          temp_c, feelslike_c, windchill_c, heatindex_c, dewpoint_c,
+          condition_text, condition_icon, condition_code, is_day,
+          wind_kph, wind_degree, wind_dir, gust_kph,
+          pressure_mb, precip_mm, humidity, cloud, vis_km, uv,
+          will_it_rain, chance_of_rain, will_it_snow, chance_of_snow,
+          raw_json, fetched_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        h.date_hour, h.date, h.hour, h.time_epoch,
+        h.temp_c, h.feelslike_c, h.windchill_c, h.heatindex_c, h.dewpoint_c,
+        h.condition_text, h.condition_icon, h.condition_code, h.is_day,
+        h.wind_kph, h.wind_degree, h.wind_dir, h.gust_kph,
+        h.pressure_mb, h.precip_mm, h.humidity, h.cloud, h.vis_km, h.uv,
+        h.will_it_rain, h.chance_of_rain, h.will_it_snow, h.chance_of_snow,
+        h.raw_json, h.fetched_at,
+      ),
+    )
+  }
+
+  for (const om of data.hourly_openmeteo || []) {
+    stmts.push(
+      env.DB.prepare(`
+        INSERT OR REPLACE INTO weather_openmeteo_hourly (
+          date_hour, date, hour, temperature_2m, relative_humidity_2m, dew_point_2m, apparent_temperature,
+          precipitation, rain, weather_code, pressure_msl, surface_pressure,
+          cloud_cover, cloud_cover_low, cloud_cover_mid, cloud_cover_high,
+          wind_speed_10m, wind_direction_10m, wind_gusts_10m,
+          shortwave_radiation, direct_radiation, diffuse_radiation, direct_normal_irradiance,
+          terrestrial_radiation, sunshine_duration, is_day, fetched_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        om.date_hour, om.date, om.hour, om.temperature_2m, om.relative_humidity_2m,
+        om.dew_point_2m, om.apparent_temperature, om.precipitation, om.rain, om.weather_code,
+        om.pressure_msl, om.surface_pressure, om.cloud_cover, om.cloud_cover_low,
+        om.cloud_cover_mid, om.cloud_cover_high, om.wind_speed_10m, om.wind_direction_10m,
+        om.wind_gusts_10m, om.shortwave_radiation, om.direct_radiation, om.diffuse_radiation,
+        om.direct_normal_irradiance, om.terrestrial_radiation, om.sunshine_duration,
+        om.is_day, om.fetched_at,
+      ),
+    )
+  }
+
+  if (stmts.length) await env.DB.batch(stmts)
+  return {
+    ok: true,
+    date: data.date,
+    hour_window: data.hour_window,
+    window_12_to_23_count: (data.window_12_to_23 || []).length,
+    d1_statements_executed: stmts.length,
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url)
+    if (url.pathname === '/sync') {
+      try {
+        const result = await syncFinishedDayToD1(env, {
+          date: url.searchParams.get('date') || '',
+          startHour: Number(url.searchParams.get('startHour') ?? 12),
+          endHour: Number(url.searchParams.get('endHour') ?? 23),
+        })
+        return Response.json(result)
+      } catch (err) {
+        return Response.json({ ok: false, error: err.message }, { status: 500 })
+      }
+    }
+    return Response.json({
+      worker: 'manipay-weather-d1-sync',
+      cron: '30 17 * * * (11:00 PM Asia/Colombo)',
+      migratorUrl: env.WEATHER_MIGRATOR_URL,
+      endpoints: ['GET /sync', 'GET /sync?date=YYYY-MM-DD&startHour=12&endHour=23'],
+    })
+  },
+
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(syncFinishedDayToD1(env, { startHour: 12, endHour: 23 }))
+  },
+}

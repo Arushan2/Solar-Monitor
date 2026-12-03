@@ -1,0 +1,12 @@
+{
+  "name": "manipay-weather-migrator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch": "node fetch_weather.mjs",
+    "export-d1": "node export_d1.mjs",
+    "sync-d1": "node export_d1.mjs --push",
+    "start": "node server.mjs"
+  }
+}
