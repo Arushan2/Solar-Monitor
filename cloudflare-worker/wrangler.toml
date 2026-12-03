@@ -3,8 +3,7 @@ main = "src/index.js"
 compatibility_date = "2025-11-01"
 
 [vars]
-# Replace this mockup URL with your deployed weather-migrator Vercel URL after deploying
-WEATHER_MIGRATOR_URL = "https://manipay-weather-migrator.vercel.app/api/finished-day"
+WEATHER_MIGRATOR_URL = "https://weather-migrator.vercel.app/api/finished-day"
 
 [triggers]
 # 17:30 UTC = 23:00 (11:00 PM) Asia/Colombo every day
@@ -13,4 +12,4 @@ crons = ["30 17 * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "manipay_weather"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "d72b7093-11c6-4189-8da1-cee1ef2a5ffd"
