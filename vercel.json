@@ -1,6 +1,11 @@
 {
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "functions": {
+    "api/ml.py": {
+      "includeFiles": "solar-ml/**"
+    }
+  },
   "rewrites": [
     { "source": "/api/ml/(.*)", "destination": "/api/ml.py" },
     { "source": "/api/(.*)", "destination": "/api/index.js" },
