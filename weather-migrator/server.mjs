@@ -15,7 +15,8 @@ function json(res, status, body) {
 export default async function handler(req, res) {
   try {
     const url = new URL(req.url || '/', 'http://localhost')
-    const pathname = url.pathname
+    const rawPath = url.searchParams.get('__path')
+    const pathname = rawPath ? (rawPath.startsWith('/') ? rawPath : `/${rawPath}`) : url.pathname
 
     if (pathname === '/' && req.method === 'GET') {
       const db = openDb()
