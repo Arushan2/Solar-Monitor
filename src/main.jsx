@@ -786,6 +786,9 @@ function App() {
   const [selectedPredSnapshot, setSelectedPredSnapshot] = useState(null)
   const [predFilter, setPredFilter] = useState('all')
   const [predDayTab, setPredDayTab] = useState('today')
+  const [edlOutages, setEdlOutages] = useState([])
+  const [edlStatus, setEdlStatus] = useState({ has_cookies: false, cookie_updated_at: null, acctNo: '1601237006' })
+  const [edlSyncing, setEdlSyncing] = useState(false)
   const [mlMessage, setMlMessage] = useState('')
   const [waMessage, setWaMessage] = useState('')
   const [waSending, setWaSending] = useState(false)
@@ -1030,6 +1033,45 @@ function App() {
       // ignore
     }
   }, [])
+
+  const loadEdlOutages = useCallback(async () => {
+    try {
+      const res = await fetch('/api/edl/outages')
+      if (res.ok) {
+        const json = await res.json()
+        setEdlOutages(json?.outages || [])
+        setEdlStatus({
+          has_cookies: Boolean(json?.has_cookies),
+          cookie_updated_at: json?.cookie_updated_at || null,
+          acctNo: json?.acctNo || '1601237006',
+        })
+      }
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const syncEdlOutagesNow = useCallback(async () => {
+    setEdlSyncing(true)
+    setMlMessage('Checking EDL Care outages for Home (1601237006)…')
+    try {
+      const res = await fetch('/api/edl/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || data.ok === false) throw new Error(data.error || data.message || 'EDL outage sync failed')
+      await loadEdlOutages()
+      setMlMessage(
+        `EDL synced (${data.outage_count ?? 0} outages, ${data.alerts_sent?.length ?? 0} WhatsApp alert(s) sent${data.refreshed_login ? ', auto re-logged in' : ''}).`,
+      )
+    } catch (err) {
+      setMlMessage(err.message)
+    } finally {
+      setEdlSyncing(false)
+    }
+  }, [loadEdlOutages])
 
   const manualTrainFromD1 = useCallback(async () => {
     setMlMessage('Training PV ensemble from D1 (Nov 23 → Today) + live weather…')
@@ -1290,6 +1332,7 @@ function App() {
                 onClick={() => {
                   setActiveTab('predictions')
                   loadPredictionHistory(predFilter)
+                  loadEdlOutages()
                 }}
               >
                 🔮 Predictions
@@ -1371,6 +1414,26 @@ function App() {
         </Card>
       ) : activeTab === 'overview' ? (
         <div className="dashboard">
+          {(() => {
+            const nowMs = Date.now()
+            const upcoming = edlOutages.find((o) => {
+              const s = Date.parse(`${String(o.start_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
+              const e = Date.parse(`${String(o.end_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
+              return Number.isFinite(e) && e > nowMs && Number.isFinite(s) && s - nowMs <= 24 * 3600_000
+            })
+            if (!upcoming) return null
+            return (
+              <div className="alert-banner warning">
+                <span>
+                  ⚡ <strong>Upcoming EDL Powercut ({upcoming.acct_name || 'Home'}):</strong>{' '}
+                  {String(upcoming.start_time).replace('T', ' ').slice(0, 16)} →{' '}
+                  {String(upcoming.end_time).replace('T', ' ').slice(0, 16)}
+                  {upcoming.description ? ` · ${upcoming.description}` : ''} (Battery SOC: {live?.soc ?? '—'}%)
+                </span>
+              </div>
+            )
+          })()}
+
           <div className="hero-row">
             <div>
               <Badge variant={live?.allInverterOffline ? 'danger' : 'success'}>
@@ -1800,7 +1863,27 @@ function App() {
 
           return (
             <div className="dashboard">
-              <div className="hero-row">
+              {(() => {
+            const nowMs = Date.now()
+            const upcoming = edlOutages.find((o) => {
+              const s = Date.parse(`${String(o.start_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
+              const e = Date.parse(`${String(o.end_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
+              return Number.isFinite(e) && e > nowMs && Number.isFinite(s) && s - nowMs <= 24 * 3600_000
+            })
+            if (!upcoming) return null
+            return (
+              <div className="alert-banner warning">
+                <span>
+                  ⚡ <strong>Upcoming EDL Powercut ({upcoming.acct_name || 'Home'}):</strong>{' '}
+                  {String(upcoming.start_time).replace('T', ' ').slice(0, 16)} →{' '}
+                  {String(upcoming.end_time).replace('T', ' ').slice(0, 16)}
+                  {upcoming.description ? ` · ${upcoming.description}` : ''} (Battery SOC: {live?.soc ?? '—'}%)
+                </span>
+              </div>
+            )
+          })()}
+
+          <div className="hero-row">
                 <div>
                   <Badge variant={activeMeta.variant}>{activeMeta.label}</Badge>
                   <h1>PV Production Predictions & History</h1>
@@ -1990,11 +2073,91 @@ function App() {
                   )}
                 </CardContent>
               </Card>
+
+              <Card>
+                <CardHeader>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                      <Badge variant={edlStatus.has_cookies ? 'success' : 'warning'}>
+                        {edlStatus.has_cookies ? 'EDL Session Saved' : 'Login Pending'}
+                      </Badge>
+                      <Badge variant="info">Account {edlStatus.acctNo} · Home</Badge>
+                    </div>
+                    <CardTitle>⚡ EDL Care Powercut Alerts</CardTitle>
+                    <CardDescription>
+                      Automatic hourly outage check with 3-stage WhatsApp alerts (New appearance, 1 day before, 1 hour before).
+                    </CardDescription>
+                  </div>
+                  <div className="chart-controls">
+                    <Button size="sm" onClick={syncEdlOutagesNow} disabled={edlSyncing}>
+                      {edlSyncing ? 'Checking…' : '↻ Check EDL Outages'}
+                    </Button>
+                  </div>
+                </CardHeader>
+                <Separator />
+                <CardContent>
+                  {edlOutages.length === 0 ? (
+                    <div className="chart-empty">
+                      No EDL outages recorded in D1 yet. Click <b>↻ Check EDL Outages</b> to fetch from edlcare.edl.lk.
+                    </div>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Start (SL)</TableHead>
+                          <TableHead>End (SL)</TableHead>
+                          <TableHead>Type</TableHead>
+                          <TableHead>Area / Reason</TableHead>
+                          <TableHead>WhatsApp Alerts</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {edlOutages.map((o) => (
+                          <TableRow key={o.interruption_id}>
+                            <TableCell>{String(o.start_time || '').replace('T', ' ').slice(0, 16)}</TableCell>
+                            <TableCell>{String(o.end_time || '').replace('T', ' ').slice(0, 16)}</TableCell>
+                            <TableCell><Badge variant="warning">{o.interruption_type || 'Outage'}</Badge></TableCell>
+                            <TableCell>{o.description || '—'}</TableCell>
+                            <TableCell>
+                              <div style={{ display: 'flex', gap: 4 }}>
+                                <Badge variant={o.notified_new_at ? 'success' : 'default'}>New</Badge>
+                                <Badge variant={o.notified_1d_at ? 'success' : 'default'}>1d</Badge>
+                                <Badge variant={o.notified_1h_at ? 'success' : 'default'}>1h</Badge>
+                                <Badge variant={o.notified_started_at ? 'success' : 'default'}>Live</Badge>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
             </div>
           )
         })()
       ) : (
         <div className="dashboard">
+          {(() => {
+            const nowMs = Date.now()
+            const upcoming = edlOutages.find((o) => {
+              const s = Date.parse(`${String(o.start_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
+              const e = Date.parse(`${String(o.end_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
+              return Number.isFinite(e) && e > nowMs && Number.isFinite(s) && s - nowMs <= 24 * 3600_000
+            })
+            if (!upcoming) return null
+            return (
+              <div className="alert-banner warning">
+                <span>
+                  ⚡ <strong>Upcoming EDL Powercut ({upcoming.acct_name || 'Home'}):</strong>{' '}
+                  {String(upcoming.start_time).replace('T', ' ').slice(0, 16)} →{' '}
+                  {String(upcoming.end_time).replace('T', ' ').slice(0, 16)}
+                  {upcoming.description ? ` · ${upcoming.description}` : ''} (Battery SOC: {live?.soc ?? '—'}%)
+                </span>
+              </div>
+            )
+          })()}
+
           <div className="hero-row">
             <div>
               <Badge variant="info">INVERTER TELEMETRY</Badge>

@@ -125,3 +125,21 @@ CREATE TABLE IF NOT EXISTS pv_predictions (
 
 CREATE INDEX IF NOT EXISTS idx_pv_predictions_created ON pv_predictions(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pv_predictions_type_date ON pv_predictions(trigger_type, sl_date, sl_hour);
+
+CREATE TABLE IF NOT EXISTS powercut_alerts (
+  interruption_id TEXT PRIMARY KEY,
+  acct_no TEXT NOT NULL,
+  acct_name TEXT,
+  interruption_type TEXT,
+  description TEXT,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  notified_new_at TEXT,
+  notified_1d_at TEXT,
+  notified_1h_at TEXT,
+  notified_started_at TEXT,
+  raw_json TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_powercut_start ON powercut_alerts(start_time);

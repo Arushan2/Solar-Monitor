@@ -216,6 +216,61 @@ export default {
       }
     }
 
+    if (url.pathname === '/d1/outages') {
+      if (!isAuthorized(request, env)) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      if (request.method === 'GET') {
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 60)))
+        const rows = await env.DB.prepare(
+          'SELECT * FROM powercut_alerts ORDER BY start_time DESC LIMIT ?',
+        ).bind(limit).all()
+        return Response.json({ ok: true, outages: rows.results || [] })
+      }
+      if (request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const list = Array.isArray(body.outages) ? body.outages : [body]
+        const now = new Date().toISOString()
+        const stmts = list
+          .filter((o) => o && o.interruption_id)
+          .map((o) =>
+            env.DB.prepare(`
+              INSERT INTO powercut_alerts (
+                interruption_id, acct_no, acct_name, interruption_type, description,
+                start_time, end_time, notified_new_at, notified_1d_at, notified_1h_at,
+                notified_started_at, raw_json, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(interruption_id) DO UPDATE SET
+                acct_name = excluded.acct_name,
+                interruption_type = excluded.interruption_type,
+                description = COALESCE(NULLIF(excluded.description, ''), powercut_alerts.description),
+                start_time = excluded.start_time,
+                end_time = excluded.end_time,
+                notified_new_at = COALESCE(excluded.notified_new_at, powercut_alerts.notified_new_at),
+                notified_1d_at = COALESCE(excluded.notified_1d_at, powercut_alerts.notified_1d_at),
+                notified_1h_at = COALESCE(excluded.notified_1h_at, powercut_alerts.notified_1h_at),
+                notified_started_at = COALESCE(excluded.notified_started_at, powercut_alerts.notified_started_at),
+                raw_json = excluded.raw_json,
+                updated_at = excluded.updated_at
+            `).bind(
+              String(o.interruption_id),
+              String(o.acct_no || '1601237006'),
+              o.acct_name || 'Home',
+              o.interruption_type || '',
+              o.description || '',
+              o.start_time || '',
+              o.end_time || '',
+              o.notified_new_at ?? null,
+              o.notified_1d_at ?? null,
+              o.notified_1h_at ?? null,
+              o.notified_started_at ?? null,
+              typeof o.raw_json === 'string' ? o.raw_json : JSON.stringify(o.raw_json || o),
+              now,
+            ),
+          )
+        if (stmts.length) await env.DB.batch(stmts)
+        return Response.json({ ok: true, count: stmts.length, updated_at: now })
+      }
+    }
+
     if (url.pathname === '/sync') {
       try {
         const result = await syncFinishedDayToD1(env, {
@@ -245,6 +300,7 @@ export default {
       migratorUrl: env.WEATHER_MIGRATOR_URL,
       trainUrl: env.SOLAR_MONITOR_TRAIN_URL,
       adaptUrl: env.SOLAR_MONITOR_ADAPT_URL,
+      edlUrl: env.SOLAR_MONITOR_EDL_URL,
       notifyUrl: env.SOLAR_MONITOR_NOTIFY_URL,
       whatsappUrl: env.SOLAR_MONITOR_WHATSAPP_URL,
       endpoints: [
@@ -255,6 +311,8 @@ export default {
         'POST /d1/model',
         'GET /d1/predictions',
         'POST /d1/predictions',
+        'GET /d1/outages',
+        'POST /d1/outages',
       ],
     })
   },
@@ -274,7 +332,14 @@ export default {
         headers['x-cron-secret'] = env.MIGRATOR_SECRET
         headers.Authorization = `Bearer ${env.MIGRATOR_SECRET}`
       }
-      ctx.waitUntil(fetch(env.SOLAR_MONITOR_ADAPT_URL, { method: 'POST', headers }))
+      ctx.waitUntil(
+        Promise.allSettled([
+          fetch(env.SOLAR_MONITOR_ADAPT_URL, { method: 'POST', headers }),
+          env.SOLAR_MONITOR_EDL_URL
+            ? fetch(env.SOLAR_MONITOR_EDL_URL, { method: 'POST', headers })
+            : Promise.resolve(),
+        ]),
+      )
       return
     }
     if (event.cron === '0 18 * * *') {

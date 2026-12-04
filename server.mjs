@@ -881,6 +881,62 @@ async function handler(request, response) {
       })
     }
 
+    if (pathname === '/api/cron/edl-outages' && (request.method === 'POST' || request.method === 'GET')) {
+      const secret = process.env.CRON_SECRET || process.env.MIGRATOR_SECRET || ''
+      const authHeader = request.headers.authorization || ''
+      const cronHeader = request.headers['x-cron-secret'] || ''
+      if (secret && authHeader !== `Bearer ${secret}` && cronHeader !== secret) {
+        return json(response, 401, { message: 'Unauthorized cron request.' })
+      }
+      const activeSession = await resolveActiveSession(session)
+      const result = await syncEdlHomeOutages(activeSession)
+      return json(response, 200, result)
+    }
+
+    if (pathname === '/api/edl/sync' && request.method === 'POST') {
+      const secret = process.env.CRON_SECRET || process.env.MIGRATOR_SECRET || ''
+      const authHeader = request.headers.authorization || ''
+      const cronHeader = request.headers['x-cron-secret'] || ''
+      const hasSecret = secret && (authHeader === `Bearer ${secret}` || cronHeader === secret)
+      if (!session && !hasSecret) return json(response, 401, { message: 'Please sign in.' })
+      const body = await requestBody(request).catch(() => ({}))
+      const activeSession = await resolveActiveSession(session)
+      const result = await syncEdlHomeOutages(activeSession, {
+        outagesOverride: Array.isArray(body?.interruptions) ? body.interruptions : null,
+      })
+      return json(response, 200, result)
+    }
+
+    if (pathname === '/api/edl/cookie' && request.method === 'POST') {
+      if (!session) return json(response, 401, { message: 'Please sign in.' })
+      const body = await requestBody(request).catch(() => ({}))
+      const cookieStr = String(body?.cookie || '').trim()
+      if (!cookieStr) return json(response, 400, { message: 'Missing "cookie" string.' })
+      const jar = {}
+      for (const part of cookieStr.split(';')) {
+        const eq = part.indexOf('=')
+        if (eq > 0) jar[part.slice(0, eq).trim()] = part.slice(eq + 1).trim()
+      }
+      await saveEdlCookiesToD1(jar, 'manual')
+      const activeSession = await resolveActiveSession(session)
+      const result = await syncEdlHomeOutages(activeSession)
+      return json(response, 200, result)
+    }
+
+    if (pathname === '/api/edl/outages' && request.method === 'GET') {
+      if (!session) return json(response, 401, { message: 'Please sign in.' })
+      const [outages, cookieInfo] = await Promise.all([
+        fetchEdlOutagesFromD1(60),
+        loadEdlCookiesFromD1().catch(() => null),
+      ])
+      return json(response, 200, {
+        acctNo: EDL_ACCT_NO,
+        cookie_updated_at: cookieInfo?.updatedAt || null,
+        has_cookies: Boolean(cookieInfo?.cookies && Object.keys(cookieInfo.cookies).length),
+        outages,
+      })
+    }
+
     if (pathname === '/api/cron/whatsapp' && (request.method === 'GET' || request.method === 'POST')) {
       const secret = process.env.CRON_SECRET || process.env.MIGRATOR_SECRET || ''
       const authHeader = request.headers.authorization || ''
@@ -1296,10 +1352,10 @@ async function fetchWeatherForecastHours(days = 2) {
     fetchOpenMeteoForecastHours(0, days + 2),
     key
       ? fetch(
-          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
-        )
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
+        `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
       : Promise.resolve(null),
   ])
 
@@ -1525,10 +1581,10 @@ async function trainFromD1AndSunways(activeSession, request, { fromDate = ML_TRA
       fetchOpenMeteoForecastHours(2, 1),
       key
         ? fetch(
-            `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: '2', aqi: 'no', alerts: 'no' })}`,
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
+          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: '2', aqi: 'no', alerts: 'no' })}`,
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
         : Promise.resolve(null),
     ])
     for (const fd of waLive?.forecast?.forecastday || []) {
@@ -1919,6 +1975,378 @@ function formatMlTrainWhatsAppMessage(title, result) {
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+const EDL_ACCT_NO = process.env.EDL_ACCT_NO || '1601237006'
+const EDL_EMAIL = process.env.EDL_EMAIL || ''
+const EDL_PASSWORD = process.env.EDL_PASSWORD || ''
+const EDL_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+}
+
+function applySetCookies(headers, jar) {
+  const list = typeof headers.getSetCookie === 'function' ? headers.getSetCookie() : []
+  for (const raw of list) {
+    const first = String(raw).split(';')[0] || ''
+    const eq = first.indexOf('=')
+    if (eq <= 0) continue
+    const name = first.slice(0, eq).trim()
+    const val = first.slice(eq + 1).trim()
+    if (!val || /expires=Thu, 01 Jan 1970/i.test(raw) || /max-age=0\b/i.test(raw)) {
+      delete jar[name]
+    } else {
+      jar[name] = val
+    }
+  }
+}
+
+function serializeJar(jar) {
+  return Object.entries(jar || {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ')
+}
+
+async function edlFetchWithRedirects(startUrl, jar, init = {}, maxHops = 6) {
+  let currentUrl = startUrl
+  let currentInit = init
+  for (let hop = 0; hop < maxHops; hop += 1) {
+    const headers = {
+      'User-Agent': EDL_USER_AGENT,
+      Accept: 'text/html,application/xhtml+xml,application/json',
+      ...(currentInit.headers || {}),
+    }
+    const cookieHeader = serializeJar(jar)
+    if (cookieHeader) headers.Cookie = cookieHeader
+    const res = await fetch(currentUrl, {
+      ...currentInit,
+      headers,
+      redirect: 'manual',
+    })
+    applySetCookies(res.headers, jar)
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location')
+      if (!loc) return res
+      currentUrl = new URL(loc, currentUrl).toString()
+      currentInit = { method: 'GET' }
+      continue
+    }
+    return res
+  }
+  throw new Error('Too many redirects during EDL Care auth')
+}
+
+async function loadEdlCookiesFromD1() {
+  const res = await fetch(`${CF_WORKER_URL}/d1/model?name=edl_session_cookies`, {
+    headers: cfHeaders(),
+  })
+  if (!res.ok) return null
+  const data = await res.json().catch(() => null)
+  const raw = data?.model?.state_json
+  if (!raw) return null
+  return typeof raw === 'string' ? JSON.parse(raw) : raw
+}
+
+async function saveEdlCookiesToD1(cookies, source = 'auto_login') {
+  const payload = { cookies, updatedAt: new Date().toISOString(), source }
+  await fetch(`${CF_WORKER_URL}/d1/model`, {
+    method: 'POST',
+    headers: cfHeaders(),
+    body: JSON.stringify({ model_name: 'edl_session_cookies', state_json: JSON.stringify(payload) }),
+  }).catch(() => null)
+  return payload
+}
+
+async function edlLoginWithCredentials(email = EDL_EMAIL, password = EDL_PASSWORD, existingJar = {}) {
+  if (!email || !password) {
+    throw new Error('EDL_EMAIL and EDL_PASSWORD env vars are required for auto-login.')
+  }
+  const jar = { ...existingJar }
+  const loginPageRes = await edlFetchWithRedirects(
+    'https://edlcare.edl.lk/api/auth/login?returnUrl=%2Foutages%2Fcalendar',
+    jar,
+  )
+  if (!loginPageRes.ok) {
+    throw new Error(`EDL login page failed (${loginPageRes.status})`)
+  }
+  const loginHtml = await loginPageRes.text()
+  const tokenMatch =
+    loginHtml.match(/name="__RequestVerificationToken"[^>]*value="([^"]+)"/i) ||
+    loginHtml.match(/value="([^"]+)"[^>]*name="__RequestVerificationToken"/i)
+  const returnMatch =
+    loginHtml.match(/name="ReturnUrl"[^>]*value="([^"]+)"/i) ||
+    loginHtml.match(/value="([^"]+)"[^>]*name="ReturnUrl"/i)
+  if (!tokenMatch) {
+    throw new Error('Could not find __RequestVerificationToken on EDL login page (Cloudflare challenge may be active).')
+  }
+
+  const formBody = new URLSearchParams({
+    ReturnUrl: decodeHtmlEntities(returnMatch?.[1] || '/outages/calendar'),
+    Username: email,
+    Password: password,
+    __RequestVerificationToken: decodeHtmlEntities(tokenMatch[1]),
+  })
+
+  const postLoginRes = await edlFetchWithRedirects('https://edlcare.edl.lk/Account/Login', jar, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Origin: 'https://edlcare.edl.lk',
+      Referer: loginPageRes.url || 'https://edlcare.edl.lk/Account/Login',
+    },
+    body: formBody.toString(),
+  })
+  const authHtml = await postLoginRes.text()
+
+  // Handle OIDC response_mode=form_post -> POST /api/auth/signin-oidc
+  const formActionMatch = authHtml.match(/<form[^>]*action="([^"]+)"/i)
+  if (formActionMatch) {
+    const actionUrl = new URL(decodeHtmlEntities(formActionMatch[1]), 'https://edlcare.edl.lk').toString()
+    const oidcParams = new URLSearchParams()
+    const inputRegex = /<input[^>]*type=["']hidden["'][^>]*>/gi
+    for (const tag of authHtml.match(inputRegex) || []) {
+      const n = tag.match(/name=["']([^"']+)["']/i)?.[1]
+      const v = tag.match(/value=["']([^"']*)["']/i)?.[1] ?? ''
+      if (n) oidcParams.set(n, decodeHtmlEntities(v))
+    }
+    await edlFetchWithRedirects(actionUrl, jar, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Origin: 'https://edlcare.edl.lk',
+      },
+      body: oidcParams.toString(),
+    })
+  }
+
+  const meRes = await fetch('https://edlcare.edl.lk/api/auth/me', {
+    headers: {
+      'User-Agent': EDL_USER_AGENT,
+      Accept: 'application/json',
+      Cookie: serializeJar(jar),
+    },
+  })
+  if (!meRes.ok) {
+    throw new Error(`EDL /api/auth/me verification failed (${meRes.status})`)
+  }
+  await saveEdlCookiesToD1(jar, 'auto_login')
+  return jar
+}
+
+async function fetchEdlOutagesFromD1(limit = 60) {
+  const res = await fetch(`${CF_WORKER_URL}/d1/outages?limit=${limit}`, { headers: cfHeaders() })
+  if (!res.ok) return []
+  const data = await res.json().catch(() => null)
+  return data?.outages || []
+}
+
+function parseEdlColomboMs(ts) {
+  const s = String(ts || '').trim()
+  if (!s) return NaN
+  if (/[Zz]|[+-]\d{2}:\d{2}$/.test(s)) return Date.parse(s)
+  return Date.parse(`${s}+05:30`)
+}
+
+function formatOutageAlertText(stageLabel, item, socPct = null) {
+  const startStr = String(item.start_time || '').replace('T', ' ').slice(0, 16)
+  const endStr = String(item.end_time || '').replace('T', ' ').slice(0, 16)
+  const startMs = parseEdlColomboMs(item.start_time)
+  const endMs = parseEdlColomboMs(item.end_time)
+  const durMins = Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, Math.round((endMs - startMs) / 60000)) : null
+  const durText = durMins !== null ? `${Math.floor(durMins / 60)}h ${durMins % 60}m` : '—'
+  return [
+    `*EDL Powercut Alert — ${stageLabel}*`,
+    `Account: ${item.acct_no} (${item.acct_name || 'Home'})`,
+    `Type: ${item.interruption_type || 'Outage'}`,
+    item.description ? `Area / Reason: ${item.description}` : null,
+    `From: ${startStr} (SL Time)`,
+    `To: ${endStr} (${durText})`,
+    socPct !== null ? `Battery SOC Now: ${socPct}%` : null,
+    `ID: ${item.interruption_id}`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+async function notifyEdlAuthFailureOnce(errMsg) {
+  try {
+    const res = await fetch(`${CF_WORKER_URL}/d1/model?name=edl_auth_alert`, { headers: cfHeaders() })
+    const data = res.ok ? await res.json().catch(() => null) : null
+    const prev = data?.model?.state_json ? JSON.parse(data.model.state_json) : null
+    const lastMs = prev?.sentAt ? Date.parse(prev.sentAt) : 0
+    if (Date.now() - lastMs < 6 * 3600_000) return false
+    const msg = [
+      `*EDL Care Auto-Login Failed*`,
+      `Account: ${EDL_ACCT_NO} (Home)`,
+      `Error: ${errMsg}`,
+      `Action: Check EDL_EMAIL/EDL_PASSWORD or refresh EDL session cookie.`,
+    ].join('\n')
+    await sendCentralWhatsAppMessage(msg)
+    await fetch(`${CF_WORKER_URL}/d1/model`, {
+      method: 'POST',
+      headers: cfHeaders(),
+      body: JSON.stringify({
+        model_name: 'edl_auth_alert',
+        state_json: JSON.stringify({ sentAt: new Date().toISOString(), error: errMsg }),
+      }),
+    }).catch(() => null)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function syncEdlHomeOutages(activeSession = null, { outagesOverride = null } = {}) {
+  const sl = colomboDateParts()
+  const fromDate = colomboDateParts(new Date(Date.now() - 2 * 86_400_000)).dateStr
+  const toDate = colomboDateParts(new Date(Date.now() + 14 * 86_400_000)).dateStr
+  let interruptions = outagesOverride
+  let refreshedLogin = false
+  let jar = (await loadEdlCookiesFromD1().catch(() => null))?.cookies || {}
+
+  if (!interruptions) {
+    const calUrl = `https://edlcare.edl.lk/api/outages/calendar?${new URLSearchParams({
+      acctNo: EDL_ACCT_NO,
+      from: fromDate,
+      to: toDate,
+    })}`
+    let calRes = Object.keys(jar).length
+      ? await fetch(calUrl, {
+        headers: { 'User-Agent': EDL_USER_AGENT, Accept: 'application/json', Cookie: serializeJar(jar) },
+      }).catch(() => null)
+      : null
+
+    if (!calRes || calRes.status === 401 || calRes.status === 403) {
+      try {
+        jar = await edlLoginWithCredentials(EDL_EMAIL, EDL_PASSWORD, jar)
+        refreshedLogin = true
+        calRes = await fetch(calUrl, {
+          headers: { 'User-Agent': EDL_USER_AGENT, Accept: 'application/json', Cookie: serializeJar(jar) },
+        })
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'EDL login failed'
+        await notifyEdlAuthFailureOnce(errMsg)
+        return {
+          ok: false,
+          acctNo: EDL_ACCT_NO,
+          refreshed_login: false,
+          error: errMsg,
+        }
+      }
+    }
+
+    if (!calRes || !calRes.ok) {
+      const errMsg = `EDL calendar request failed (${calRes?.status || 'network'})`
+      await notifyEdlAuthFailureOnce(errMsg)
+      return {
+        ok: false,
+        acctNo: EDL_ACCT_NO,
+        refreshed_login: refreshedLogin,
+        error: errMsg,
+      }
+    }
+    const calJson = await calRes.json().catch(() => ({}))
+    interruptions = calJson?.interruptions || []
+  }
+
+  const existingRows = await fetchEdlOutagesFromD1(100)
+  const existingById = new Map(existingRows.map((r) => [String(r.interruption_id), r]))
+
+  let socPct = null
+  if (activeSession) {
+    const ov = await live(activeSession).catch(() => null)
+    if (ov?.data?.soc !== undefined && ov?.data?.soc !== null) {
+      socPct = Number(ov.data.soc)
+    }
+  }
+
+  const nowMs = Date.now()
+  const nowIso = new Date().toISOString()
+  const upserts = []
+  const alertsSent = []
+
+  for (const rawItem of interruptions) {
+    const id = String(rawItem.interruptionId || rawItem.interruption_id || '')
+    if (!id) continue
+    const prev = existingById.get(id)
+    let description = rawItem.description || prev?.description || ''
+    if (!description && Object.keys(jar).length) {
+      const detRes = await fetch(`https://edlcare.edl.lk/api/outages/interruption/${encodeURIComponent(id)}`, {
+        headers: { 'User-Agent': EDL_USER_AGENT, Accept: 'application/json', Cookie: serializeJar(jar) },
+      }).catch(() => null)
+      if (detRes?.ok) {
+        const det = await detRes.json().catch(() => null)
+        if (det?.description) description = det.description
+      }
+    }
+
+    const item = {
+      interruption_id: id,
+      acct_no: String(rawItem.acctNo || rawItem.acct_no || EDL_ACCT_NO),
+      acct_name: rawItem.acctName || rawItem.acct_name || 'Home',
+      interruption_type: rawItem.interruptionTypeName || rawItem.interruption_type || '',
+      description,
+      start_time: rawItem.startTime || rawItem.start_time || '',
+      end_time: rawItem.endTime || rawItem.end_time || '',
+      notified_new_at: prev?.notified_new_at || null,
+      notified_1d_at: prev?.notified_1d_at || null,
+      notified_1h_at: prev?.notified_1h_at || null,
+      notified_started_at: prev?.notified_started_at || null,
+      raw_json: rawItem,
+    }
+
+    const startMs = parseEdlColomboMs(item.start_time)
+    const endMs = parseEdlColomboMs(item.end_time)
+    const minsUntilStart = (startMs - nowMs) / 60000
+    const hoursUntilStart = minsUntilStart / 60
+
+    if (!item.notified_new_at && Number.isFinite(endMs) && endMs > nowMs) {
+      await sendCentralWhatsAppMessage(formatOutageAlertText('New Scheduled / Active Outage', item, socPct))
+      item.notified_new_at = nowIso
+      alertsSent.push({ id, stage: 'new' })
+    }
+    if (!item.notified_1d_at && Number.isFinite(hoursUntilStart) && hoursUntilStart >= 20 && hoursUntilStart <= 28) {
+      await sendCentralWhatsAppMessage(formatOutageAlertText('Tomorrow Reminder (~24h)', item, socPct))
+      item.notified_1d_at = nowIso
+      alertsSent.push({ id, stage: '1d' })
+    }
+    if (!item.notified_1h_at && Number.isFinite(minsUntilStart) && minsUntilStart >= 15 && minsUntilStart <= 75) {
+      await sendCentralWhatsAppMessage(formatOutageAlertText('Starting in ~1 Hour', item, socPct))
+      item.notified_1h_at = nowIso
+      alertsSent.push({ id, stage: '1h' })
+    }
+    if (!item.notified_started_at && Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= nowMs && endMs > nowMs) {
+      await sendCentralWhatsAppMessage(formatOutageAlertText('Powercut Started / Active Now', item, socPct))
+      item.notified_started_at = nowIso
+      alertsSent.push({ id, stage: 'started' })
+    }
+
+    upserts.push(item)
+  }
+
+  if (upserts.length) {
+    await fetch(`${CF_WORKER_URL}/d1/outages`, {
+      method: 'POST',
+      headers: cfHeaders(),
+      body: JSON.stringify({ outages: upserts }),
+    }).catch(() => null)
+  }
+
+  return {
+    ok: true,
+    acctNo: EDL_ACCT_NO,
+    sl_date: sl.dateStr,
+    refreshed_login: refreshedLogin,
+    outage_count: upserts.length,
+    alerts_sent: alertsSent,
+  }
 }
 
 if (!IS_VERCEL) {

@@ -6,6 +6,7 @@ compatibility_date = "2025-11-01"
 WEATHER_MIGRATOR_URL = "https://weather-migrator.vercel.app/api/finished-day"
 SOLAR_MONITOR_TRAIN_URL = "https://solar-monitor-flax.vercel.app/api/cron/ml-train-d1"
 SOLAR_MONITOR_ADAPT_URL = "https://solar-monitor-flax.vercel.app/api/cron/ml-hourly-adapt"
+SOLAR_MONITOR_EDL_URL = "https://solar-monitor-flax.vercel.app/api/cron/edl-outages"
 SOLAR_MONITOR_NOTIFY_URL = "https://solar-monitor-flax.vercel.app/api/whatsapp/notify"
 SOLAR_MONITOR_WHATSAPP_URL = "https://solar-monitor-flax.vercel.app/api/cron/whatsapp"
 
