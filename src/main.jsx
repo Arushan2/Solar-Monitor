@@ -666,59 +666,59 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
 
           {mode === 'bar'
             ? curve.map((pt, ptIdx) => {
-              const groupW = (plotW / Math.max(1, curve.length)) * 0.76
-              const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
-              const startX = x(ptIdx) - groupW / 2
-              return activeSeries.map((s, sIdx) => {
-                const val = Number(pt[s.key])
-                if (!Number.isFinite(val)) return null
-                const zeroY = yLeft(0)
-                const valY = yLeft(val)
-                const barH = Math.max(1, Math.abs(zeroY - valY))
-                return (
-                  <rect
-                    key={`${ptIdx}-${s.key}`}
-                    x={startX + sIdx * barW}
-                    y={Math.min(zeroY, valY)}
-                    width={Math.max(1.5, barW - 1)}
-                    height={barH}
-                    rx="3"
-                    fill={s.color}
-                    opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.4}
-                  />
-                )
-              })
-            })
-            : activeSeries.map((s) => {
-              const yFn = s.axis === 'right' ? yRight : yLeft
-              const coords = curve
-                .map((pt, i) => {
-                  const v = Number(pt[s.key])
-                  return Number.isFinite(v) ? [x(i), yFn(v)] : null
+                const groupW = (plotW / Math.max(1, curve.length)) * 0.76
+                const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
+                const startX = x(ptIdx) - groupW / 2
+                return activeSeries.map((s, sIdx) => {
+                  const val = Number(pt[s.key])
+                  if (!Number.isFinite(val)) return null
+                  const zeroY = yLeft(0)
+                  const valY = yLeft(val)
+                  const barH = Math.max(1, Math.abs(zeroY - valY))
+                  return (
+                    <rect
+                      key={`${ptIdx}-${s.key}`}
+                      x={startX + sIdx * barW}
+                      y={Math.min(zeroY, valY)}
+                      width={Math.max(1.5, barW - 1)}
+                      height={barH}
+                      rx="3"
+                      fill={s.color}
+                      opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.4}
+                    />
+                  )
                 })
-                .filter(Boolean)
-              if (!coords.length) return null
-              const points = coords.map(([cx, cy]) => `${cx},${cy}`).join(' ')
-              const zeroY = yLeft(0)
-              const areaPath =
-                s.axis !== 'right' && (s.key === 'power' || s.key === 'ppvInput')
-                  ? `M ${coords[0][0]},${zeroY} L ${coords.map(([cx, cy]) => `${cx},${cy}`).join(' L ')} L ${coords[coords.length - 1][0]},${zeroY} Z`
-                  : null
-              return (
-                <g key={s.key}>
-                  {areaPath && <path d={areaPath} fill={s.color} opacity="0.1" />}
-                  <polyline
-                    points={points}
-                    fill="none"
-                    stroke={s.color}
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
-                  />
-                </g>
-              )
-            })}
+              })
+            : activeSeries.map((s) => {
+                const yFn = s.axis === 'right' ? yRight : yLeft
+                const coords = curve
+                  .map((pt, i) => {
+                    const v = Number(pt[s.key])
+                    return Number.isFinite(v) ? [x(i), yFn(v)] : null
+                  })
+                  .filter(Boolean)
+                if (!coords.length) return null
+                const points = coords.map(([cx, cy]) => `${cx},${cy}`).join(' ')
+                const zeroY = yLeft(0)
+                const areaPath =
+                  s.axis !== 'right' && (s.key === 'power' || s.key === 'ppvInput')
+                    ? `M ${coords[0][0]},${zeroY} L ${coords.map(([cx, cy]) => `${cx},${cy}`).join(' L ')} L ${coords[coords.length - 1][0]},${zeroY} Z`
+                    : null
+                return (
+                  <g key={s.key}>
+                    {areaPath && <path d={areaPath} fill={s.color} opacity="0.1" />}
+                    <polyline
+                      points={points}
+                      fill="none"
+                      stroke={s.color}
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
+                    />
+                  </g>
+                )
+              })}
 
           {hoverIdx !== null && (
             <line
@@ -1828,7 +1828,7 @@ function App() {
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => { })
+    navigator.serviceWorker.register('/sw.js').catch(() => {})
   })
 }
 
