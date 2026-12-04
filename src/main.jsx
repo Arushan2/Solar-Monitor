@@ -142,21 +142,41 @@ function downloadCsv(filename, rows) {
   URL.revokeObjectURL(url)
 }
 
+function toWatts(val, unit) {
+  const n = Number(val || 0)
+  if (!Number.isFinite(n)) return 0
+  return String(unit || '').trim().toLowerCase() === 'kw' ? n * 1000 : n
+}
+
+function useIsMobile(maxWidth = 640) {
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= maxWidth : false,
+  )
+  useEffect(() => {
+    const mq = window.matchMedia(`(max-width: ${maxWidth}px)`)
+    const onChange = () => setIsMobile(mq.matches)
+    onChange()
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [maxWidth])
+  return isMobile
+}
+
 function EnergyFlowDiagram({ live }) {
-  const pv = Number(live?.pac || 0)
-  const load = Number(live?.pLoad || 0)
-  const backup = Number(live?.totalBackupPower || 0)
-  const grid = Number(live?.pmeterTotal || 0)
-  const batt = Number(live?.batteryP || 0)
+  const pv = toWatts(live?.pac, live?.pacUnit)
+  const load = toWatts(live?.pLoad, live?.pLoadUnit)
+  const backup = toWatts(live?.totalBackupPower, live?.totalBackupPowerUnit)
+  const grid = toWatts(live?.pmeterTotal, live?.pmeterTotalUnit)
+  const batt = toWatts(live?.batteryP, live?.batteryPUnit)
   const soc = Number(live?.soc || 0)
 
-  // Determine physical energy directions
+  // Determine physical energy directions (all normalized to Watts)
   const pvFlow = pv > 15
   const loadFlow = load > 15
   const backupFlow = backup > 15
   const gridImporting = grid > 20
   const gridExporting = grid < -20
-  const battCharging = (pv > load + 50 && Math.abs(batt) > 20) || batt < -20
+  const battCharging = batt < -20 || (pv > load + 50 && Math.abs(batt) > 20 && !gridImporting)
   const battDischarging = !battCharging && batt > 20
 
   const battLabel = battCharging ? 'Charging' : battDischarging ? 'Discharging' : 'Idle'
@@ -297,10 +317,22 @@ function EnergyFlowDiagram({ live }) {
 
 function WeatherForecastChart({ hours }) {
   const [hoverIdx, setHoverIdx] = useState(null)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const isMobile = useIsMobile()
+
+  useEffect(() => {
+    if (!isFullscreen) return undefined
+    const onKey = (e) => {
+      if (e.key === 'Escape') setIsFullscreen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isFullscreen])
+
   if (!hours?.length) return null
 
-  const width = 720
-  const height = 210
+  const width = isFullscreen ? 1100 : isMobile ? 420 : 720
+  const height = isFullscreen ? 520 : isMobile ? 270 : 210
   const pad = { top: 20, right: 40, bottom: 32, left: 42 }
   const plotW = width - pad.left - pad.right
   const plotH = height - pad.top - pad.bottom
@@ -321,23 +353,50 @@ function WeatherForecastChart({ hours }) {
   const tempLine = hours.map((h, i) => `${x(i)},${yTemp(h.temp_c)}`).join(' ')
   const hover = hoverIdx !== null ? hours[hoverIdx] : null
 
+  const updatePointer = (clientX, rect) => {
+    const relX = ((clientX - rect.left) / Math.max(1, rect.width)) * width
+    const ratio = Math.max(0, Math.min(1, (relX - pad.left) / Math.max(1, plotW)))
+    setHoverIdx(Math.round(ratio * (hours.length - 1)))
+  }
+
+  const labelEvery = isMobile && !isFullscreen ? 6 : 4
+
   return (
-    <div className="chart-stage">
+    <div className={isFullscreen ? 'chart-fullscreen-overlay' : 'chart-stage'}>
       <div className="legend">
         <span className="legend-pill"><i style={{ background: '#64748b' }} />Cloud %</span>
         <span className="legend-pill"><i style={{ background: '#06b6d4' }} />Rain Chance %</span>
         <span className="legend-pill"><i style={{ background: '#f59e0b' }} />Temp °C</span>
+        <button
+          type="button"
+          className="legend-pill chart-fullscreen-btn"
+          onClick={() => setIsFullscreen((v) => !v)}
+        >
+          {isFullscreen ? '✕ Exit Full Screen' : '⛶ Full Screen'}
+        </button>
       </div>
+
+      {hover && (
+        <div className="chart-readout-bar">
+          <strong>{String(hover.time || '').slice(11, 16)} · {hover.condition?.text}</strong>
+          <span className="readout-chip"><i style={{ background: '#f59e0b' }} />Temp <b>{hover.temp_c}°C</b></span>
+          <span className="readout-chip"><i style={{ background: '#94a3b8' }} />Cloud <b>{hover.cloud}%</b></span>
+          <span className="readout-chip"><i style={{ background: '#06b6d4' }} />Rain <b>{hover.chance_of_rain}%</b></span>
+        </div>
+      )}
+
       <svg
         className="power-chart"
+        style={{ touchAction: 'pan-y' }}
         viewBox={`0 0 ${width} ${height}`}
-        onMouseMove={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect()
-          const relX = ((e.clientX - rect.left) / rect.width) * width
-          const ratio = Math.max(0, Math.min(1, (relX - pad.left) / Math.max(1, plotW)))
-          setHoverIdx(Math.round(ratio * (hours.length - 1)))
-        }}
+        onMouseMove={(e) => updatePointer(e.clientX, e.currentTarget.getBoundingClientRect())}
         onMouseLeave={() => setHoverIdx(null)}
+        onTouchStart={(e) => {
+          if (e.touches[0]) updatePointer(e.touches[0].clientX, e.currentTarget.getBoundingClientRect())
+        }}
+        onTouchMove={(e) => {
+          if (e.touches[0]) updatePointer(e.touches[0].clientX, e.currentTarget.getBoundingClientRect())
+        }}
       >
         {[0, 25, 50, 75, 100].map((pct) => (
           <g key={pct}>
@@ -373,7 +432,7 @@ function WeatherForecastChart({ hours }) {
         <text x={width - pad.right + 6} y={pad.top + 6} textAnchor="start" fill="#f59e0b">{tMax}°C</text>
         <text x={width - pad.right + 6} y={height - pad.bottom} textAnchor="start" fill="#f59e0b">{tMin}°C</text>
 
-        {hours.filter((_, i) => i % 4 === 0 || i === hours.length - 1).map((h) => {
+        {hours.filter((_, i) => i % labelEvery === 0 || i === hours.length - 1).map((h) => {
           const idx = hours.indexOf(h)
           return (
             <text key={idx} x={x(idx)} y={height - 10} textAnchor="middle">
@@ -386,15 +445,6 @@ function WeatherForecastChart({ hours }) {
           <line x1={x(hoverIdx)} x2={x(hoverIdx)} y1={pad.top} y2={height - pad.bottom} className="hover-line" />
         )}
       </svg>
-
-      {hover && (
-        <div className="chart-tooltip">
-          <strong>{String(hover.time || '').slice(11, 16)} · {hover.condition?.text}</strong>
-          <div className="tooltip-row"><i style={{ background: '#f59e0b' }} /><span>Temperature</span><b>{hover.temp_c}°C</b></div>
-          <div className="tooltip-row"><i style={{ background: '#94a3b8' }} /><span>Cloud Cover</span><b>{hover.cloud}%</b></div>
-          <div className="tooltip-row"><i style={{ background: '#06b6d4' }} /><span>Rain Chance</span><b>{hover.chance_of_rain}%</b></div>
-        </div>
-      )}
     </div>
   )
 }
@@ -402,6 +452,17 @@ function WeatherForecastChart({ hours }) {
 function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) {
   const [hidden, setHidden] = useState(() => new Set())
   const [hoverIdx, setHoverIdx] = useState(null)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const isMobile = useIsMobile()
+
+  useEffect(() => {
+    if (!isFullscreen) return undefined
+    const onKey = (e) => {
+      if (e.key === 'Escape') setIsFullscreen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isFullscreen])
 
   const availableSeries = useMemo(
     () =>
@@ -433,9 +494,9 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
     )
   }
 
-  const width = 960
-  const height = 310
-  const pad = { top: 22, right: 48, bottom: 36, left: 56 }
+  const width = isFullscreen ? 1100 : isMobile ? 420 : 960
+  const height = isFullscreen ? 540 : isMobile ? 310 : 310
+  const pad = { top: 22, right: isMobile && !isFullscreen ? 38 : 48, bottom: 36, left: isMobile && !isFullscreen ? 44 : 56 }
   const plotW = width - pad.left - pad.right
   const plotH = height - pad.top - pad.bottom
 
@@ -519,9 +580,8 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
     labelIndices.push(curve.length - 1)
   }
 
-  const handleMouseMove = (event) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    const relX = ((event.clientX - rect.left) / rect.width) * width
+  const updatePointer = (clientX, rect) => {
+    const relX = ((clientX - rect.left) / Math.max(1, rect.width)) * width
     const clamped = Math.max(pad.left, Math.min(width - pad.right, relX))
     const ratio = (clamped - pad.left) / Math.max(1, plotW)
     const idx = Math.round(ratio * (curve.length - 1))
@@ -531,7 +591,7 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
   const hoverPt = hoverIdx !== null ? curve[hoverIdx] : null
 
   return (
-    <div className="chart-wrap">
+    <div className={isFullscreen ? 'chart-fullscreen-overlay' : 'chart-wrap'}>
       <div className="legend">
         {availableSeries.map((s) => {
           const isOff = hidden.has(s.key)
@@ -549,16 +609,42 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
             </button>
           )
         })}
+        <button
+          type="button"
+          className="legend-pill chart-fullscreen-btn"
+          onClick={() => setIsFullscreen((v) => !v)}
+        >
+          {isFullscreen ? '✕ Exit Full Screen' : '⛶ Full Screen'}
+        </button>
       </div>
+
+      {hoverPt && (
+        <div className="chart-readout-bar">
+          <strong>{formatTooltipLabel(hoverPt)}</strong>
+          {activeSeries.map((s) => (
+            <span key={s.key} className="readout-chip">
+              <i style={{ background: s.color }} />
+              {s.label} <b>{format(hoverPt[s.key], s.unit)}</b>
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="chart-stage">
         <svg
           className="power-chart"
+          style={{ touchAction: 'pan-y' }}
           viewBox={`0 0 ${width} ${height}`}
           role="img"
           aria-label="Sunways telemetry chart"
-          onMouseMove={handleMouseMove}
+          onMouseMove={(event) => updatePointer(event.clientX, event.currentTarget.getBoundingClientRect())}
           onMouseLeave={() => setHoverIdx(null)}
+          onTouchStart={(event) => {
+            if (event.touches[0]) updatePointer(event.touches[0].clientX, event.currentTarget.getBoundingClientRect())
+          }}
+          onTouchMove={(event) => {
+            if (event.touches[0]) updatePointer(event.touches[0].clientX, event.currentTarget.getBoundingClientRect())
+          }}
         >
           {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
             const val = leftMax - (leftMax - leftMin) * ratio
@@ -580,59 +666,59 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
 
           {mode === 'bar'
             ? curve.map((pt, ptIdx) => {
-                const groupW = (plotW / Math.max(1, curve.length)) * 0.76
-                const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
-                const startX = x(ptIdx) - groupW / 2
-                return activeSeries.map((s, sIdx) => {
-                  const val = Number(pt[s.key])
-                  if (!Number.isFinite(val)) return null
-                  const zeroY = yLeft(0)
-                  const valY = yLeft(val)
-                  const barH = Math.max(1, Math.abs(zeroY - valY))
-                  return (
-                    <rect
-                      key={`${ptIdx}-${s.key}`}
-                      x={startX + sIdx * barW}
-                      y={Math.min(zeroY, valY)}
-                      width={Math.max(1.5, barW - 1)}
-                      height={barH}
-                      rx="3"
-                      fill={s.color}
-                      opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.4}
-                    />
-                  )
-                })
-              })
-            : activeSeries.map((s) => {
-                const yFn = s.axis === 'right' ? yRight : yLeft
-                const coords = curve
-                  .map((pt, i) => {
-                    const v = Number(pt[s.key])
-                    return Number.isFinite(v) ? [x(i), yFn(v)] : null
-                  })
-                  .filter(Boolean)
-                if (!coords.length) return null
-                const points = coords.map(([cx, cy]) => `${cx},${cy}`).join(' ')
+              const groupW = (plotW / Math.max(1, curve.length)) * 0.76
+              const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
+              const startX = x(ptIdx) - groupW / 2
+              return activeSeries.map((s, sIdx) => {
+                const val = Number(pt[s.key])
+                if (!Number.isFinite(val)) return null
                 const zeroY = yLeft(0)
-                const areaPath =
-                  s.axis !== 'right' && (s.key === 'power' || s.key === 'ppvInput')
-                    ? `M ${coords[0][0]},${zeroY} L ${coords.map(([cx, cy]) => `${cx},${cy}`).join(' L ')} L ${coords[coords.length - 1][0]},${zeroY} Z`
-                    : null
+                const valY = yLeft(val)
+                const barH = Math.max(1, Math.abs(zeroY - valY))
                 return (
-                  <g key={s.key}>
-                    {areaPath && <path d={areaPath} fill={s.color} opacity="0.1" />}
-                    <polyline
-                      points={points}
-                      fill="none"
-                      stroke={s.color}
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
-                    />
-                  </g>
+                  <rect
+                    key={`${ptIdx}-${s.key}`}
+                    x={startX + sIdx * barW}
+                    y={Math.min(zeroY, valY)}
+                    width={Math.max(1.5, barW - 1)}
+                    height={barH}
+                    rx="3"
+                    fill={s.color}
+                    opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.4}
+                  />
                 )
-              })}
+              })
+            })
+            : activeSeries.map((s) => {
+              const yFn = s.axis === 'right' ? yRight : yLeft
+              const coords = curve
+                .map((pt, i) => {
+                  const v = Number(pt[s.key])
+                  return Number.isFinite(v) ? [x(i), yFn(v)] : null
+                })
+                .filter(Boolean)
+              if (!coords.length) return null
+              const points = coords.map(([cx, cy]) => `${cx},${cy}`).join(' ')
+              const zeroY = yLeft(0)
+              const areaPath =
+                s.axis !== 'right' && (s.key === 'power' || s.key === 'ppvInput')
+                  ? `M ${coords[0][0]},${zeroY} L ${coords.map(([cx, cy]) => `${cx},${cy}`).join(' L ')} L ${coords[coords.length - 1][0]},${zeroY} Z`
+                  : null
+              return (
+                <g key={s.key}>
+                  {areaPath && <path d={areaPath} fill={s.color} opacity="0.1" />}
+                  <polyline
+                    points={points}
+                    fill="none"
+                    stroke={s.color}
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
+                  />
+                </g>
+              )
+            })}
 
           {hoverIdx !== null && (
             <line
@@ -650,19 +736,6 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
             </text>
           ))}
         </svg>
-
-        {hoverPt && (
-          <div className="chart-tooltip">
-            <strong>{formatTooltipLabel(hoverPt)}</strong>
-            {activeSeries.map((s) => (
-              <div key={s.key} className="tooltip-row">
-                <i style={{ background: s.color }} />
-                <span>{s.label}</span>
-                <b>{format(hoverPt[s.key], s.unit)}</b>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   )
@@ -1755,7 +1828,7 @@ function App() {
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {})
+    navigator.serviceWorker.register('/sw.js').catch(() => { })
   })
 }
 

@@ -611,6 +611,71 @@ select:focus {
   border-radius: 50%;
 }
 
+.chart-fullscreen-btn {
+  margin-left: auto;
+  border-color: var(--border-strong);
+  color: #34d399;
+}
+
+.chart-readout-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: rgba(9, 9, 11, 0.92);
+  border: 1px solid var(--border-strong);
+  font-size: 0.76rem;
+}
+
+.chart-readout-bar strong {
+  color: #34d399;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.74rem;
+}
+
+.readout-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+}
+
+.readout-chip i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.readout-chip b {
+  color: var(--text);
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.chart-fullscreen-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: #09090b;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.chart-fullscreen-overlay .chart-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.chart-fullscreen-overlay .power-chart {
+  max-height: calc(100vh - 130px);
+}
+
 .chart-stage {
   position: relative;
 }
