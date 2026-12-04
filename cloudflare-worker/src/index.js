@@ -168,6 +168,54 @@ export default {
       }
     }
 
+    if (url.pathname === '/d1/predictions') {
+      if (!isAuthorized(request, env)) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      if (request.method === 'GET') {
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 60)))
+        const typeFilter = url.searchParams.get('type') || ''
+        const query = typeFilter
+          ? env.DB.prepare('SELECT * FROM pv_predictions WHERE trigger_type = ? ORDER BY id DESC LIMIT ?').bind(typeFilter, limit)
+          : env.DB.prepare('SELECT * FROM pv_predictions ORDER BY id DESC LIMIT ?').bind(limit)
+        const rows = await query.all()
+        return Response.json({ ok: true, predictions: rows.results || [] })
+      }
+      if (request.method === 'POST') {
+        const body = await request.json().catch(() => ({}))
+        const now = body.created_at || new Date().toISOString()
+        const todayJson = typeof body.today_hourly_json === 'string'
+          ? body.today_hourly_json
+          : JSON.stringify(body.today_hourly || [])
+        const tomorrowJson = typeof body.tomorrow_hourly_json === 'string'
+          ? body.tomorrow_hourly_json
+          : JSON.stringify(body.tomorrow_hourly || [])
+        await env.DB.prepare(`
+          INSERT INTO pv_predictions (
+            trigger_type, sl_date, sl_hour, today_date, today_predicted_kwh,
+            tomorrow_date, tomorrow_predicted_kwh, calibration_factor,
+            accuracy_pct, mae_kw, training_days, hourly_sample_count,
+            today_hourly_json, tomorrow_hourly_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(
+          body.trigger_type || 'auto_hourly',
+          body.sl_date || '',
+          Number(body.sl_hour ?? 0),
+          body.today_date || '',
+          body.today_predicted_kwh ?? null,
+          body.tomorrow_date || '',
+          body.tomorrow_predicted_kwh ?? null,
+          body.calibration_factor ?? 1.0,
+          body.accuracy_pct ?? null,
+          body.mae_kw ?? null,
+          body.training_days ?? null,
+          body.hourly_sample_count ?? null,
+          todayJson,
+          tomorrowJson,
+          now,
+        ).run()
+        return Response.json({ ok: true, created_at: now })
+      }
+    }
+
     if (url.pathname === '/sync') {
       try {
         const result = await syncFinishedDayToD1(env, {
@@ -189,27 +237,44 @@ export default {
       worker: 'manipay-weather-d1-sync',
       crons: [
         '30 6 * * * (12:00 PM SL: WhatsApp report)',
-        '30 11 * * * (5:00 PM SL: WhatsApp report)',
         '30 14 * * * (8:00 PM SL: WhatsApp report)',
         '30 17 * * * (11:00 PM SL: D1 weather sync)',
-        '0 18 * * * (11:30 PM SL: ML train)',
+        '0 18 * * * (11:30 PM SL: ML nightly train)',
+        '0 * * * * (Hourly: Adaptive PV prediction)',
       ],
       migratorUrl: env.WEATHER_MIGRATOR_URL,
       trainUrl: env.SOLAR_MONITOR_TRAIN_URL,
+      adaptUrl: env.SOLAR_MONITOR_ADAPT_URL,
       notifyUrl: env.SOLAR_MONITOR_NOTIFY_URL,
       whatsappUrl: env.SOLAR_MONITOR_WHATSAPP_URL,
-      endpoints: ['GET /sync', 'GET /trigger-whatsapp', 'GET /d1/all?from=2026-11-23', 'GET /d1/model', 'POST /d1/model'],
+      endpoints: [
+        'GET /sync',
+        'GET /trigger-whatsapp',
+        'GET /d1/all?from=2026-11-23',
+        'GET /d1/model',
+        'POST /d1/model',
+        'GET /d1/predictions',
+        'POST /d1/predictions',
+      ],
     })
   },
 
   async scheduled(event, env, ctx) {
     const whatsappSlots = {
       '30 6 * * *': '12:00 SL',
-      '30 11 * * *': '17:00 SL',
       '30 14 * * *': '20:00 SL',
     }
     if (whatsappSlots[event.cron]) {
       ctx.waitUntil(triggerWhatsAppReport(env, whatsappSlots[event.cron]))
+      return
+    }
+    if (event.cron === '0 * * * *') {
+      const headers = { 'Content-Type': 'application/json' }
+      if (env.MIGRATOR_SECRET) {
+        headers['x-cron-secret'] = env.MIGRATOR_SECRET
+        headers.Authorization = `Bearer ${env.MIGRATOR_SECRET}`
+      }
+      ctx.waitUntil(fetch(env.SOLAR_MONITOR_ADAPT_URL, { method: 'POST', headers }))
       return
     }
     if (event.cron === '0 18 * * *') {

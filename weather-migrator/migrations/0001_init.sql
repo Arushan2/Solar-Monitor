@@ -103,3 +103,25 @@ CREATE TABLE IF NOT EXISTS ml_models (
   state_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pv_predictions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  trigger_type TEXT NOT NULL,
+  sl_date TEXT NOT NULL,
+  sl_hour INTEGER NOT NULL,
+  today_date TEXT,
+  today_predicted_kwh REAL,
+  tomorrow_date TEXT,
+  tomorrow_predicted_kwh REAL,
+  calibration_factor REAL,
+  accuracy_pct REAL,
+  mae_kw REAL,
+  training_days INTEGER,
+  hourly_sample_count INTEGER,
+  today_hourly_json TEXT,
+  tomorrow_hourly_json TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pv_predictions_created ON pv_predictions(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pv_predictions_type_date ON pv_predictions(trigger_type, sl_date, sl_hour);

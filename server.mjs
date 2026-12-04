@@ -813,21 +813,41 @@ async function handler(request, response) {
       const activeSession = await resolveActiveSession(session)
       if (!activeSession) return json(response, 401, { message: 'No active Sunways session.' })
       const result = await trainFromD1AndSunways(activeSession, request, {
-        fromDate: '2026-11-23',
+        fromDate: ML_TRAIN_FROM_DATE,
         includeLiveToday: false,
       })
+      if (result?.prediction?.model_trained) {
+        await savePredictionToD1('auto_nightly', result.prediction).catch(() => false)
+      }
       const whatsappNotify = await sendCentralWhatsAppMessage(
         formatMlTrainWhatsAppMessage('Auto Scheduled ML Training', result),
       )
       return json(response, 200, { ok: true, ...result, whatsapp_notify: whatsappNotify })
     }
 
+    if (pathname === '/api/cron/ml-hourly-adapt' && (request.method === 'POST' || request.method === 'GET')) {
+      const secret = process.env.CRON_SECRET || process.env.MIGRATOR_SECRET || ''
+      const authHeader = request.headers.authorization || ''
+      const cronHeader = request.headers['x-cron-secret'] || ''
+      if (secret && authHeader !== `Bearer ${secret}` && cronHeader !== secret) {
+        return json(response, 401, { message: 'Unauthorized cron request.' })
+      }
+      const activeSession = await resolveActiveSession(session)
+      if (!activeSession) return json(response, 401, { message: 'No active Sunways session.' })
+      const pred = await runHourlyAdaptivePrediction(activeSession, request)
+      const saved = pred?.model_trained ? await savePredictionToD1('auto_hourly', pred).catch(() => false) : false
+      return json(response, 200, { ok: Boolean(pred?.model_trained), saved, data: pred })
+    }
+
     if (pathname === '/api/ml-train-manual' && request.method === 'POST') {
       if (!session) return json(response, 401, { message: 'Please sign in.' })
       const result = await trainFromD1AndSunways(session, request, {
-        fromDate: '2026-11-23',
+        fromDate: ML_TRAIN_FROM_DATE,
         includeLiveToday: true,
       })
+      if (result?.prediction?.model_trained) {
+        await savePredictionToD1('manual_train', result.prediction).catch(() => false)
+      }
       const whatsappNotify = await sendCentralWhatsAppMessage(
         formatMlTrainWhatsAppMessage('Manual ML Training', result),
       )
@@ -844,39 +864,21 @@ async function handler(request, response) {
 
     if (pathname === '/api/ml-pv-forecast' && request.method === 'GET') {
       if (!session) return json(response, 401, { message: 'Please sign in.' })
-      const [forecastHours, todayChartRes] = await Promise.all([
-        fetchWeatherForecastHours(2),
-        chart(session, 'day', defaultDateForPeriod('day'), 330).catch(() => null),
-      ])
-      const todayActualHours = extractCompletedHourlyPv(todayChartRes?.data?.curve || [])
-      const mlBase = resolveMlBase(request)
-      const predictReq = () =>
-        fetch(`${mlBase}/pv-forecast/predict`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ forecast_hours: forecastHours, today_actual_hours: todayActualHours }),
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
-
-      let pred = await predictReq()
-      if (!pred || !pred.model_trained) {
-        const restored = await restoreModelFromD1(mlBase).catch(() => false)
-        if (restored) {
-          pred = await predictReq()
-        }
-      }
-      if (!pred || !pred.model_trained) {
-        const trained = await trainFromD1AndSunways(session, request, {
-          fromDate: '2026-11-23',
-          includeLiveToday: true,
-        }).catch(() => null)
-        if (trained?.prediction) pred = trained.prediction
-      }
-      if (!pred) {
-        pred = { model_trained: false, unavailable_reason: 'Solar ML service is offline or unreachable.' }
-      }
+      const pred = await runHourlyAdaptivePrediction(session, request)
       return json(response, 200, { data: pred })
+    }
+
+    if (pathname === '/api/ml-predictions' && request.method === 'GET') {
+      if (!session) return json(response, 401, { message: 'Please sign in.' })
+      const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 60)))
+      const type = url.searchParams.get('type') || ''
+      const rows = await fetchPredictionsFromD1({ limit, type })
+      const nightly = rows.find((r) => r.trigger_type === 'auto_nightly') || null
+      return json(response, 200, {
+        latest: rows[0] || null,
+        nightly_baseline: nightly,
+        history: rows,
+      })
     }
 
     if (pathname === '/api/cron/whatsapp' && (request.method === 'GET' || request.method === 'POST')) {
@@ -1363,6 +1365,79 @@ async function restoreModelFromD1(mlBase) {
     body: JSON.stringify({ state }),
   })
   return imp.ok
+}
+
+async function runHourlyAdaptivePrediction(activeSession, request) {
+  const [forecastHours, todayChartRes] = await Promise.all([
+    fetchWeatherForecastHours(2),
+    chart(activeSession, 'day', defaultDateForPeriod('day'), 330).catch(() => null),
+  ])
+  const todayActualHours = extractCompletedHourlyPv(todayChartRes?.data?.curve || [])
+  const mlBase = resolveMlBase(request)
+  const predictReq = () =>
+    fetch(`${mlBase}/pv-forecast/predict`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forecast_hours: forecastHours, today_actual_hours: todayActualHours }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+
+  let pred = await predictReq()
+  if (!pred || !pred.model_trained) {
+    const restored = await restoreModelFromD1(mlBase).catch(() => false)
+    if (restored) {
+      pred = await predictReq()
+    }
+  }
+  if (!pred || !pred.model_trained) {
+    const trained = await trainFromD1AndSunways(activeSession, request, {
+      fromDate: ML_TRAIN_FROM_DATE,
+      includeLiveToday: true,
+    }).catch(() => null)
+    if (trained?.prediction) pred = trained.prediction
+  }
+  return pred || { model_trained: false, unavailable_reason: 'Solar ML service is offline or unreachable.' }
+}
+
+async function savePredictionToD1(triggerType, pred) {
+  const sl = colomboDateParts()
+  const res = await fetch(`${CF_WORKER_URL}/d1/predictions`, {
+    method: 'POST',
+    headers: cfHeaders(),
+    body: JSON.stringify({
+      trigger_type: triggerType,
+      sl_date: sl.dateStr,
+      sl_hour: Number(sl.hour),
+      today_date: pred.today_date || sl.dateStr,
+      today_predicted_kwh: pred.today_predicted_kwh ?? null,
+      tomorrow_date: pred.tomorrow_date || '',
+      tomorrow_predicted_kwh: pred.tomorrow_predicted_kwh ?? null,
+      calibration_factor: pred.calibration_factor ?? 1.0,
+      accuracy_pct: pred.accuracy_pct ?? null,
+      mae_kw: pred.mae_kw ?? null,
+      training_days: pred.training_days ?? null,
+      hourly_sample_count: pred.hourly_sample_count ?? null,
+      today_hourly: pred.today_hourly || [],
+      tomorrow_hourly: pred.tomorrow_hourly || [],
+    }),
+  })
+  return res.ok
+}
+
+async function fetchPredictionsFromD1({ limit = 60, type = '' } = {}) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (type) params.set('type', type)
+  const res = await fetch(`${CF_WORKER_URL}/d1/predictions?${params}`, {
+    headers: cfHeaders(),
+  })
+  if (!res.ok) return []
+  const data = await res.json().catch(() => null)
+  return (data?.predictions || []).map((r) => ({
+    ...r,
+    today_hourly: typeof r.today_hourly_json === 'string' ? JSON.parse(r.today_hourly_json || '[]') : [],
+    tomorrow_hourly: typeof r.tomorrow_hourly_json === 'string' ? JSON.parse(r.tomorrow_hourly_json || '[]') : [],
+  }))
 }
 
 async function saveModelToD1(mlBase) {

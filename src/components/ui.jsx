@@ -64,3 +64,39 @@ export function TabsTrigger({ active = false, className = '', children, ...props
     </button>
   )
 }
+
+export function Separator({ className = '' }) {
+  return <hr className={`ui-separator ${className}`} />
+}
+
+export function Table({ className = '', children }) {
+  return (
+    <div className="ui-table-wrap">
+      <table className={`ui-table ${className}`}>{children}</table>
+    </div>
+  )
+}
+
+export function TableHeader({ className = '', children }) {
+  return <thead className={`ui-table-header ${className}`}>{children}</thead>
+}
+
+export function TableBody({ className = '', children }) {
+  return <tbody className={`ui-table-body ${className}`}>{children}</tbody>
+}
+
+export function TableRow({ className = '', children, ...props }) {
+  return (
+    <tr className={`ui-table-row ${className}`} {...props}>
+      {children}
+    </tr>
+  )
+}
+
+export function TableHead({ className = '', children }) {
+  return <th className={`ui-table-head ${className}`}>{children}</th>
+}
+
+export function TableCell({ className = '', children }) {
+  return <td className={`ui-table-cell ${className}`}>{children}</td>
+}

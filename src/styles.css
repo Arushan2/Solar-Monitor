@@ -803,6 +803,53 @@ select:focus {
   font: 0.74rem/1.5 'JetBrains Mono', monospace;
 }
 
+/* shadcn/ui Separator & Table */
+.ui-separator {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0;
+}
+
+.ui-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.ui-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.ui-table-head {
+  text-align: left;
+  padding: 10px 12px;
+  color: var(--text-dim);
+  font-weight: 600;
+  font-size: 0.75rem;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.ui-table-cell {
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(39, 39, 42, 0.6);
+  white-space: nowrap;
+}
+
+.ui-table-row {
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.ui-table-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.ui-table-row-selected {
+  background: rgba(16, 185, 129, 0.08);
+}
+
 @media (max-width: 960px) {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

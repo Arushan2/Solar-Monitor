@@ -9,6 +9,13 @@ import {
   CardHeader,
   CardTitle,
   Progress,
+  Separator,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   TabsList,
   TabsTrigger,
 } from './components/ui.jsx'
@@ -774,6 +781,11 @@ function App() {
   const [secondsLeft, setSecondsLeft] = useState(60)
   const [mlStatus, setMlStatus] = useState(null)
   const [pvForecast, setPvForecast] = useState(null)
+  const [predictionHistory, setPredictionHistory] = useState([])
+  const [nightlyBaseline, setNightlyBaseline] = useState(null)
+  const [selectedPredSnapshot, setSelectedPredSnapshot] = useState(null)
+  const [predFilter, setPredFilter] = useState('all')
+  const [predDayTab, setPredDayTab] = useState('today')
   const [mlMessage, setMlMessage] = useState('')
   const [waMessage, setWaMessage] = useState('')
   const [waSending, setWaSending] = useState(false)
@@ -1004,6 +1016,21 @@ function App() {
       .catch(() => setState('disconnected'))
   }, [])
 
+  const loadPredictionHistory = useCallback(async (typeFilter = '') => {
+    try {
+      const q = typeFilter && typeFilter !== 'all' ? `&type=${encodeURIComponent(typeFilter)}` : ''
+      const res = await fetch(`/api/ml-predictions?limit=60${q}`)
+      if (res.ok) {
+        const json = await res.json()
+        setPredictionHistory(json?.history || [])
+        setNightlyBaseline(json?.nightly_baseline || null)
+        setSelectedPredSnapshot((prev) => prev || json?.latest || null)
+      }
+    } catch {
+      // ignore
+    }
+  }, [])
+
   const manualTrainFromD1 = useCallback(async () => {
     setMlMessage('Training PV ensemble from D1 (Nov 23 → Today) + live weather…')
     try {
@@ -1015,13 +1042,14 @@ function App() {
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.message || 'Manual D1 training failed')
       if (data.prediction) setPvForecast(data.prediction)
+      await loadPredictionHistory(predFilter)
       setMlMessage(
         `Trained from D1 + live gap (${data.from_date} → ${data.to_date}) with ${data.trained_sample_count ?? data.trained?.hourly_sample_count ?? 0} hourly samples.`,
       )
     } catch (err) {
       setMlMessage(err.message)
     }
-  }, [])
+  }, [loadPredictionHistory, predFilter])
 
   const syncMl7Days = useCallback(async (days = 7) => {
     setMlMessage(`Syncing & training last ${days} days…`)
@@ -1256,6 +1284,15 @@ function App() {
             <TabsList>
               <TabsTrigger active={activeTab === 'overview'} onClick={() => setActiveTab('overview')}>
                 Overview
+              </TabsTrigger>
+              <TabsTrigger
+                active={activeTab === 'predictions'}
+                onClick={() => {
+                  setActiveTab('predictions')
+                  loadPredictionHistory(predFilter)
+                }}
+              >
+                🔮 Predictions
               </TabsTrigger>
               <TabsTrigger active={activeTab === 'device'} onClick={() => setActiveTab('device')}>
                 Device Info {devices.length ? `(${devices.length})` : ''}
@@ -1738,6 +1775,224 @@ function App() {
             </details>
           </Card>
         </div>
+      ) : activeTab === 'predictions' ? (
+        (() => {
+          const activeSnap = selectedPredSnapshot || pvForecast || predictionHistory[0] || null
+          const activeHours = predDayTab === 'today' ? activeSnap?.today_hourly || [] : activeSnap?.tomorrow_hourly || []
+          const baselineHours = predDayTab === 'today' ? nightlyBaseline?.today_hourly || [] : nightlyBaseline?.tomorrow_hourly || []
+          const compareCurve = activeHours.map((pt, idx) => ({
+            dateStamp: pt.date_hour,
+            selectedKw: pt.predicted_pv_kw,
+            baselineKw: baselineHours[idx]?.predicted_pv_kw ?? null,
+            cloudPct: pt.cloud_pct ?? null,
+          }))
+          const triggerMeta = (t) => {
+            if (t === 'auto_nightly') return { label: 'Nightly Auto', variant: 'info' }
+            if (t === 'auto_hourly') return { label: 'Hourly Adaptive', variant: 'success' }
+            if (t === 'manual_train') return { label: 'Manual Train', variant: 'warning' }
+            return { label: 'Live Forecast', variant: 'default' }
+          }
+          const activeMeta = triggerMeta(activeSnap?.trigger_type)
+          const todayDelta =
+            activeSnap?.today_predicted_kwh != null && nightlyBaseline?.today_predicted_kwh != null
+              ? Number((activeSnap.today_predicted_kwh - nightlyBaseline.today_predicted_kwh).toFixed(2))
+              : null
+
+          return (
+            <div className="dashboard">
+              <div className="hero-row">
+                <div>
+                  <Badge variant={activeMeta.variant}>{activeMeta.label}</Badge>
+                  <h1>PV Production Predictions & History</h1>
+                  <p className="muted">
+                    Nightly 11:30 PM D1 training, hourly live adaptive calibration, and manual retraining snapshots stored in Cloudflare D1.
+                  </p>
+                </div>
+                <div className="chart-controls">
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      loadPvForecast()
+                      loadPredictionHistory(predFilter)
+                    }}
+                  >
+                    ↻ Refresh Live
+                  </Button>
+                  <Button size="sm" variant="default" onClick={manualTrainFromD1}>
+                    🔄 Manual Train (Nov 23 → Today)
+                  </Button>
+                </div>
+              </div>
+
+              {mlMessage && <p className="muted">{mlMessage}</p>}
+
+              <div className="kpi-grid">
+                <Card className="kpi-card">
+                  <div className="kpi-top">
+                    <span>Today Predicted</span>
+                    <Badge variant="info">{activeSnap?.today_date || 'Today'}</Badge>
+                  </div>
+                  <div className="kpi-value">{format(activeSnap?.today_predicted_kwh ?? pvForecast?.today_predicted_kwh, 'kWh')}</div>
+                  <div className="kpi-sub">
+                    Calibration ×{activeSnap?.calibration_factor ?? pvForecast?.calibration_factor ?? 1.0}
+                    {todayDelta !== null ? ` · Δ vs Nightly: ${todayDelta >= 0 ? '+' : ''}${todayDelta} kWh` : ''}
+                  </div>
+                </Card>
+
+                <Card className="kpi-card">
+                  <div className="kpi-top">
+                    <span>Tomorrow Predicted</span>
+                    <Badge variant="info">{activeSnap?.tomorrow_date || 'Tomorrow'}</Badge>
+                  </div>
+                  <div className="kpi-value">{format(activeSnap?.tomorrow_predicted_kwh ?? pvForecast?.tomorrow_predicted_kwh, 'kWh')}</div>
+                  <div className="kpi-sub">WeatherAPI + Open-Meteo 8° NW POA</div>
+                </Card>
+
+                <Card className="kpi-card">
+                  <div className="kpi-top">
+                    <span>Model Accuracy</span>
+                    <Badge variant="success">{activeSnap?.training_days ?? pvForecast?.training_days ?? 0} days</Badge>
+                  </div>
+                  <div className="kpi-value">
+                    {activeSnap?.accuracy_pct != null ? `${activeSnap.accuracy_pct}%` : '—'}
+                  </div>
+                  <Progress value={activeSnap?.accuracy_pct ?? 0} />
+                  <div className="kpi-sub">
+                    MAE {activeSnap?.mae_kw ?? pvForecast?.mae_kw ?? '—'} kW · {activeSnap?.hourly_sample_count ?? pvForecast?.hourly_sample_count ?? 0} samples
+                  </div>
+                </Card>
+
+                <Card className="kpi-card">
+                  <div className="kpi-top">
+                    <span>Inspected Snapshot</span>
+                    <Badge variant={activeMeta.variant}>{activeMeta.label}</Badge>
+                  </div>
+                  <div className="kpi-value" style={{ fontSize: '1.1rem' }}>
+                    {activeSnap?.sl_date ? `${activeSnap.sl_date} ${pad2(activeSnap.sl_hour ?? 0)}:00` : 'Live Memory'}
+                  </div>
+                  <div className="kpi-sub">
+                    {activeSnap?.created_at ? `Saved ${new Date(activeSnap.created_at).toLocaleString()}` : 'Not saved to D1 yet'}
+                  </div>
+                </Card>
+              </div>
+
+              <Card>
+                <CardHeader>
+                  <div>
+                    <CardTitle>Hourly Prediction Curve vs Nightly Baseline</CardTitle>
+                    <CardDescription>
+                      Compare the selected snapshot against the 11:30 PM nightly D1 baseline and cloud cover.
+                    </CardDescription>
+                  </div>
+                  <div className="chart-controls">
+                    <TabsList>
+                      <TabsTrigger active={predDayTab === 'today'} onClick={() => setPredDayTab('today')}>
+                        Today ({activeSnap?.today_date || '—'})
+                      </TabsTrigger>
+                      <TabsTrigger active={predDayTab === 'tomorrow'} onClick={() => setPredDayTab('tomorrow')}>
+                        Tomorrow ({activeSnap?.tomorrow_date || '—'})
+                      </TabsTrigger>
+                    </TabsList>
+                    {selectedPredSnapshot && (
+                      <Button size="sm" variant="ghost" onClick={() => setSelectedPredSnapshot(null)}>
+                        Reset to Latest
+                      </Button>
+                    )}
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <InteractiveChart
+                    curve={compareCurve}
+                    seriesDefs={[
+                      { key: 'selectedKw', label: `${activeMeta.label} PV`, unit: 'kW', color: '#10b981' },
+                      { key: 'baselineKw', label: 'Nightly Baseline PV', unit: 'kW', color: '#3b82f6' },
+                      { key: 'cloudPct', label: 'Cloud Cover', unit: '%', color: '#94a3b8', axis: 'right' },
+                    ]}
+                    mode="line"
+                    period="day"
+                  />
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <div>
+                    <CardTitle>Prediction History Log ({predictionHistory.length})</CardTitle>
+                    <CardDescription>Click any row to inspect its Today & Tomorrow hourly prediction curve above.</CardDescription>
+                  </div>
+                  <TabsList>
+                    {[
+                      { id: 'all', label: 'All' },
+                      { id: 'auto_nightly', label: 'Nightly Auto' },
+                      { id: 'auto_hourly', label: 'Hourly Adaptive' },
+                      { id: 'manual_train', label: 'Manual Train' },
+                    ].map((f) => (
+                      <TabsTrigger
+                        key={f.id}
+                        active={predFilter === f.id}
+                        onClick={() => {
+                          setPredFilter(f.id)
+                          loadPredictionHistory(f.id)
+                        }}
+                      >
+                        {f.label}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </CardHeader>
+                <Separator />
+                <CardContent>
+                  {predictionHistory.length === 0 ? (
+                    <div className="chart-empty">
+                      No prediction snapshots saved in D1 yet. Click <b>🔄 Manual Train</b> or wait for the next hourly/nightly Cloudflare cron.
+                    </div>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Time (SL)</TableHead>
+                          <TableHead>Trigger</TableHead>
+                          <TableHead>Today kWh</TableHead>
+                          <TableHead>Tomorrow kWh</TableHead>
+                          <TableHead>Calibration</TableHead>
+                          <TableHead>Accuracy</TableHead>
+                          <TableHead>MAE</TableHead>
+                          <TableHead>Action</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {predictionHistory.map((row) => {
+                          const meta = triggerMeta(row.trigger_type)
+                          const isSelected = activeSnap?.id === row.id
+                          return (
+                            <TableRow
+                              key={row.id}
+                              className={isSelected ? 'ui-table-row-selected' : ''}
+                              onClick={() => setSelectedPredSnapshot(row)}
+                            >
+                              <TableCell>{row.sl_date} {pad2(row.sl_hour ?? 0)}:00</TableCell>
+                              <TableCell><Badge variant={meta.variant}>{meta.label}</Badge></TableCell>
+                              <TableCell><b>{format(row.today_predicted_kwh, 'kWh')}</b></TableCell>
+                              <TableCell><b>{format(row.tomorrow_predicted_kwh, 'kWh')}</b></TableCell>
+                              <TableCell>×{row.calibration_factor ?? 1.0}</TableCell>
+                              <TableCell>{row.accuracy_pct != null ? `${row.accuracy_pct}%` : '—'}</TableCell>
+                              <TableCell>{row.mae_kw != null ? `${row.mae_kw} kW` : '—'}</TableCell>
+                              <TableCell>
+                                <Button size="sm" variant={isSelected ? 'default' : 'outline'} onClick={() => setSelectedPredSnapshot(row)}>
+                                  {isSelected ? 'Viewing' : 'Inspect'}
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })}
+                      </TableBody>
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          )
+        })()
       ) : (
         <div className="dashboard">
           <div className="hero-row">
