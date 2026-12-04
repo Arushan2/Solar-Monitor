@@ -1352,10 +1352,10 @@ async function fetchWeatherForecastHours(days = 2) {
     fetchOpenMeteoForecastHours(0, days + 2),
     key
       ? fetch(
-        `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
-      )
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null)
+          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: String(days), aqi: 'no', alerts: 'no' })}`,
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
       : Promise.resolve(null),
   ])
 
@@ -1581,10 +1581,10 @@ async function trainFromD1AndSunways(activeSession, request, { fromDate = ML_TRA
       fetchOpenMeteoForecastHours(2, 1),
       key
         ? fetch(
-          `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: '2', aqi: 'no', alerts: 'no' })}`,
-        )
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
+            `https://api.weatherapi.com/v1/forecast.json?${new URLSearchParams({ key, q, days: '2', aqi: 'no', alerts: 'no' })}`,
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
         : Promise.resolve(null),
     ])
     for (const fd of waLive?.forecast?.forecastday || []) {
@@ -2219,8 +2219,8 @@ async function syncEdlHomeOutages(activeSession = null, { outagesOverride = null
     })}`
     let calRes = Object.keys(jar).length
       ? await fetch(calUrl, {
-        headers: { 'User-Agent': EDL_USER_AGENT, Accept: 'application/json', Cookie: serializeJar(jar) },
-      }).catch(() => null)
+          headers: { 'User-Agent': EDL_USER_AGENT, Accept: 'application/json', Cookie: serializeJar(jar) },
+        }).catch(() => null)
       : null
 
     if (!calRes || calRes.status === 401 || calRes.status === 403) {
