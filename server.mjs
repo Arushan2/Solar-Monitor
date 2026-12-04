@@ -819,10 +819,7 @@ async function handler(request, response) {
       if (result?.prediction?.model_trained) {
         await savePredictionToD1('auto_nightly', result.prediction).catch(() => false)
       }
-      const whatsappNotify = await sendCentralWhatsAppMessage(
-        formatMlTrainWhatsAppMessage('Auto Scheduled ML Training', result),
-      )
-      return json(response, 200, { ok: true, ...result, whatsapp_notify: whatsappNotify })
+      return json(response, 200, { ok: Boolean(result?.prediction?.model_trained), ...result })
     }
 
     if (pathname === '/api/cron/ml-hourly-adapt' && (request.method === 'POST' || request.method === 'GET')) {
@@ -834,7 +831,7 @@ async function handler(request, response) {
       }
       const activeSession = await resolveActiveSession(session)
       if (!activeSession) return json(response, 401, { message: 'No active Sunways session.' })
-      const pred = await runHourlyAdaptivePrediction(activeSession, request)
+      const pred = await runHourlyAdaptivePrediction(activeSession, request, { includeGap: true })
       const saved = pred?.model_trained ? await savePredictionToD1('auto_hourly', pred).catch(() => false) : false
       return json(response, 200, { ok: Boolean(pred?.model_trained), saved, data: pred })
     }
@@ -1423,13 +1420,20 @@ async function restoreModelFromD1(mlBase) {
   return imp.ok
 }
 
-async function runHourlyAdaptivePrediction(activeSession, request) {
-  const [forecastHours, todayChartRes] = await Promise.all([
+async function runHourlyAdaptivePrediction(activeSession, request, { includeGap = false } = {}) {
+  const sl = colomboDateParts()
+  const todayStr = sl.dateStr
+  const curHour = Number(sl.hour)
+  const yesterdayStr = colomboDateParts(new Date(Date.now() - 86_400_000)).dateStr
+
+  const [forecastHours, todayChartRes, yestChartRes] = await Promise.all([
     fetchWeatherForecastHours(2),
-    chart(activeSession, 'day', defaultDateForPeriod('day'), 330).catch(() => null),
+    chart(activeSession, 'day', todayStr, 330).catch(() => null),
+    includeGap ? chart(activeSession, 'day', yesterdayStr, 330).catch(() => null) : Promise.resolve(null),
   ])
   const todayActualHours = extractCompletedHourlyPv(todayChartRes?.data?.curve || [])
   const mlBase = resolveMlBase(request)
+
   const predictReq = () =>
     fetch(`${mlBase}/pv-forecast/predict`, {
       method: 'POST',
@@ -1446,6 +1450,75 @@ async function runHourlyAdaptivePrediction(activeSession, request) {
       pred = await predictReq()
     }
   }
+
+  if (includeGap && pred?.model_trained) {
+    try {
+      const omPastMap = await fetchOpenMeteoForecastHours(2, 1)
+      const gapSamples = []
+      const curDateHour = `${todayStr} ${String(curHour).padStart(2, '0')}:00`
+      for (const [dateStr, chartRes] of [
+        [yesterdayStr, yestChartRes],
+        [todayStr, todayChartRes],
+      ]) {
+        const curve = chartRes?.data?.curve || []
+        const pvByHour = new Map()
+        const socByHour = new Map()
+        for (const pt of curve) {
+          const ts = String(pt.dateStamp || pt.date || '')
+          let hr = null
+          if (/^\d{10,13}$/.test(ts)) {
+            hr = Number(colomboDateParts(new Date(ts.length === 10 ? Number(ts) * 1000 : Number(ts))).hour)
+          } else {
+            const m = ts.match(/(\d{2}):\d{2}/)
+            if (m) hr = Number(m[1])
+          }
+          if (hr === null || !Number.isFinite(hr)) continue
+          if (dateStr === todayStr && hr >= curHour) continue
+          if (!pvByHour.has(hr)) pvByHour.set(hr, [])
+          pvByHour.get(hr).push(Number(pt.power ?? 0))
+          if (pt.soc !== undefined && pt.soc !== null && Number.isFinite(Number(pt.soc))) {
+            if (!socByHour.has(hr)) socByHour.set(hr, [])
+            socByHour.get(hr).push(Number(pt.soc))
+          }
+        }
+        for (const [hr, vals] of pvByHour.entries()) {
+          const dh = `${dateStr} ${String(hr).padStart(2, '0')}:00`
+          if (dh > curDateHour) continue
+          const om = omPastMap.get(dh)
+          if (!om || !vals.length) continue
+          const avgPvKw = vals.reduce((a, b) => a + b, 0) / vals.length
+          const socVals = socByHour.get(hr) || []
+          const avgSoc = socVals.length ? socVals.reduce((a, b) => a + b, 0) / socVals.length : null
+          if (avgSoc !== null && avgSoc >= 98 && (om.shortwave_radiation ?? 0) >= 400 && avgPvKw < 1.5) continue
+          gapSamples.push({
+            ...om,
+            uv: om.shortwave_radiation / 100,
+            actual_pv_kw: Number(avgPvKw.toFixed(3)),
+          })
+        }
+      }
+      if (gapSamples.length > 0) {
+        const gapTrainRes = await fetch(`${mlBase}/pv-forecast/train`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            samples: gapSamples,
+            forecast_hours: forecastHours,
+            today_actual_hours: todayActualHours,
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+        if (gapTrainRes?.prediction?.model_trained) {
+          pred = gapTrainRes.prediction
+          await saveModelToD1(mlBase).catch(() => false)
+        }
+      }
+    } catch {
+      // keep existing pred if gap fetch transiently fails
+    }
+  }
+
   if (!pred || !pred.model_trained) {
     const trained = await trainFromD1AndSunways(activeSession, request, {
       fromDate: ML_TRAIN_FROM_DATE,

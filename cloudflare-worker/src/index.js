@@ -188,30 +188,38 @@ export default {
         const tomorrowJson = typeof body.tomorrow_hourly_json === 'string'
           ? body.tomorrow_hourly_json
           : JSON.stringify(body.tomorrow_hourly || [])
-        await env.DB.prepare(`
-          INSERT INTO pv_predictions (
-            trigger_type, sl_date, sl_hour, today_date, today_predicted_kwh,
-            tomorrow_date, tomorrow_predicted_kwh, calibration_factor,
-            accuracy_pct, mae_kw, training_days, hourly_sample_count,
-            today_hourly_json, tomorrow_hourly_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          body.trigger_type || 'auto_hourly',
-          body.sl_date || '',
-          Number(body.sl_hour ?? 0),
-          body.today_date || '',
-          body.today_predicted_kwh ?? null,
-          body.tomorrow_date || '',
-          body.tomorrow_predicted_kwh ?? null,
-          body.calibration_factor ?? 1.0,
-          body.accuracy_pct ?? null,
-          body.mae_kw ?? null,
-          body.training_days ?? null,
-          body.hourly_sample_count ?? null,
-          todayJson,
-          tomorrowJson,
-          now,
-        ).run()
+        const triggerType = body.trigger_type || 'auto_hourly'
+        const slDate = body.sl_date || ''
+        const slHour = Number(body.sl_hour ?? 0)
+        await env.DB.batch([
+          env.DB.prepare(
+            'DELETE FROM pv_predictions WHERE trigger_type = ? AND sl_date = ? AND sl_hour = ?',
+          ).bind(triggerType, slDate, slHour),
+          env.DB.prepare(`
+            INSERT INTO pv_predictions (
+              trigger_type, sl_date, sl_hour, today_date, today_predicted_kwh,
+              tomorrow_date, tomorrow_predicted_kwh, calibration_factor,
+              accuracy_pct, mae_kw, training_days, hourly_sample_count,
+              today_hourly_json, tomorrow_hourly_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).bind(
+            triggerType,
+            slDate,
+            slHour,
+            body.today_date || '',
+            body.today_predicted_kwh ?? null,
+            body.tomorrow_date || '',
+            body.tomorrow_predicted_kwh ?? null,
+            body.calibration_factor ?? 1.0,
+            body.accuracy_pct ?? null,
+            body.mae_kw ?? null,
+            body.training_days ?? null,
+            body.hourly_sample_count ?? null,
+            todayJson,
+            tomorrowJson,
+            now,
+          ),
+        ])
         return Response.json({ ok: true, created_at: now })
       }
     }

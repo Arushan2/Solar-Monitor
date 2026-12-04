@@ -1664,6 +1664,13 @@ function App() {
             </CardHeader>
             <CardContent>
               {mlMessage && <p className="muted" style={{ marginBottom: 12 }}>{mlMessage}</p>}
+              {mlStatus?.mode_check?.warnings?.length > 0 && (
+                <div className="alert-banner warning" style={{ marginBottom: 12 }}>
+                  <span>
+                    <strong>{mlStatus.status || 'WARNING'}:</strong> {mlStatus.mode_check.warnings.join(' · ')}
+                  </span>
+                </div>
+              )}
               {mlStatus?.soc_verification && (
                 <div className="ml-grid">
                   <div className="stat-tile">
@@ -1685,9 +1692,11 @@ function App() {
                     <span>Mode Compliance & ML</span>
                     <strong>{mlStatus.mode_check?.compliant ? 'Compliant' : 'Warning'}</strong>
                     <small>
-                      {mlStatus.model_trained
-                        ? `ML: ${mlStatus.ml_prediction?.predicted_mode || 'Trained'} (${Math.round((mlStatus.ml_prediction?.mode_confidence || 0) * 100)}%)`
-                        : 'Collecting samples'}
+                      {mlStatus.mode_check?.warnings?.length
+                        ? mlStatus.mode_check.warnings.join(' · ')
+                        : mlStatus.model_trained
+                          ? `ML: ${mlStatus.ml_prediction?.predicted_mode || 'Trained'} (${Math.round((mlStatus.ml_prediction?.mode_confidence || 0) * 100)}%)`
+                          : 'Collecting samples'}
                     </small>
                   </div>
                   {mlStatus?.insights && (

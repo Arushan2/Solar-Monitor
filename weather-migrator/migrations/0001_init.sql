@@ -137,7 +137,6 @@ CREATE TABLE IF NOT EXISTS powercut_alerts (
   notified_new_at TEXT,
   notified_1d_at TEXT,
   notified_1h_at TEXT,
-  notified_started_at TEXT,
   raw_json TEXT,
   updated_at TEXT NOT NULL
 );
