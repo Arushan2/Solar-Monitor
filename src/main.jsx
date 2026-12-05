@@ -1113,6 +1113,14 @@ function App() {
 
   const loadPvForecast = useCallback(async () => {
     try {
+      const d1Res = await fetch('/api/ml-predictions?limit=1')
+      if (d1Res.ok) {
+        const d1Json = await d1Res.json()
+        if (d1Json?.latest?.today_hourly?.length) {
+          setPvForecast({ ...d1Json.latest, model_trained: true })
+          return
+        }
+      }
       const res = await fetch('/api/ml-pv-forecast')
       if (res.ok) {
         const json = await res.json()
