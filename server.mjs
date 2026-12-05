@@ -869,8 +869,13 @@ async function handler(request, response) {
       if (!session) return json(response, 401, { message: 'Please sign in.' })
       const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 60)))
       const type = url.searchParams.get('type') || ''
-      const rows = await fetchPredictionsFromD1({ limit, type })
-      const nightly = rows.find((r) => r.trigger_type === 'auto_nightly') || null
+      const date = url.searchParams.get('date') || ''
+      const rows = await fetchPredictionsFromD1({ limit, type, date })
+      let nightly = rows.find((r) => r.trigger_type === 'auto_nightly') || null
+      if (!nightly && (type || date)) {
+        const nRows = await fetchPredictionsFromD1({ limit: 1, type: 'auto_nightly', date }).catch(() => [])
+        nightly = nRows[0] || null
+      }
       return json(response, 200, {
         latest: rows[0] || null,
         nightly_baseline: nightly,
@@ -1554,9 +1559,10 @@ async function savePredictionToD1(triggerType, pred) {
   return res.ok
 }
 
-async function fetchPredictionsFromD1({ limit = 60, type = '' } = {}) {
+async function fetchPredictionsFromD1({ limit = 60, type = '', date = '' } = {}) {
   const params = new URLSearchParams({ limit: String(limit) })
   if (type) params.set('type', type)
+  if (date) params.set('date', date)
   const res = await fetch(`${CF_WORKER_URL}/d1/predictions?${params}`, {
     headers: cfHeaders(),
   })

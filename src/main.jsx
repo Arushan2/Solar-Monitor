@@ -266,55 +266,55 @@ function EnergyFlowDiagram({ live }) {
 
       {/* Solar PV */}
       <g transform="translate(15, 18)">
-        <rect width="120" height="72" rx="10" fill="#09090b" stroke={pvFlow ? '#f59e0b' : '#27272a'} />
-        <text x="14" y="25" fill="#a1a1aa" fontSize="11">☀ Solar PV</text>
-        <text x="14" y="52" fill="#fafafa" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+        <rect width="120" height="72" rx="10" fill="var(--bg)" stroke={pvFlow ? '#f59e0b' : 'var(--border)'} />
+        <text x="14" y="25" fill="var(--text-muted)" fontSize="11">☀ Solar PV</text>
+        <text x="14" y="52" fill="var(--text)" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
           {format(live?.pac, live?.pacUnit || 'W')}
         </text>
       </g>
 
       {/* Grid */}
       <g transform="translate(15, 118)">
-        <rect width="120" height="72" rx="10" fill="#09090b" stroke={gridImporting ? '#f43f5e' : gridExporting ? '#10b981' : '#27272a'} />
-        <text x="14" y="24" fill="#a1a1aa" fontSize="11">⚡ Grid · {gridLabel}</text>
-        <text x="14" y="52" fill="#fafafa" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+        <rect width="120" height="72" rx="10" fill="var(--bg)" stroke={gridImporting ? '#f43f5e' : gridExporting ? '#10b981' : 'var(--border)'} />
+        <text x="14" y="24" fill="var(--text-muted)" fontSize="11">⚡ Grid · {gridLabel}</text>
+        <text x="14" y="52" fill="var(--text)" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
           {format(live?.pmeterTotal, live?.pmeterTotalUnit || 'W')}
         </text>
       </g>
 
       {/* Inverter Hub */}
       <g transform="translate(260, 62)">
-        <rect width="120" height="82" rx="12" fill="#18181b" stroke="#10b981" strokeWidth="1.5" />
-        <text x="60" y="26" textAnchor="middle" fill="#34d399" fontSize="11" fontWeight="600">INVERTER</text>
-        <text x="60" y="47" textAnchor="middle" fill="#fafafa" fontSize="13" fontWeight="700">
+        <rect width="120" height="82" rx="12" fill="var(--bg-subtle)" stroke="#10b981" strokeWidth="1.5" />
+        <text x="60" y="26" textAnchor="middle" fill="#10b981" fontSize="11" fontWeight="600">INVERTER</text>
+        <text x="60" y="47" textAnchor="middle" fill="var(--text)" fontSize="13" fontWeight="700">
           {live?.instatlledPowerValue || live?.componentCapacity || '5.8'} {live?.instatlledPowerUnit || 'kWp'}
         </text>
-        <text x="60" y="66" textAnchor="middle" fill="#71717a" fontSize="10">STH-5KTL-LS-P</text>
+        <text x="60" y="66" textAnchor="middle" fill="var(--text-dim)" fontSize="10">STH-5KTL-LS-P</text>
       </g>
 
       {/* Backup Load */}
       <g transform="translate(250, 176)">
-        <rect width="140" height="58" rx="10" fill="#09090b" stroke={backupFlow ? '#06b6d4' : '#27272a'} />
-        <text x="70" y="21" textAnchor="middle" fill="#a1a1aa" fontSize="11">↯ Backup Load</text>
-        <text x="70" y="44" textAnchor="middle" fill="#fafafa" fontSize="14" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+        <rect width="140" height="58" rx="10" fill="var(--bg)" stroke={backupFlow ? '#06b6d4' : 'var(--border)'} />
+        <text x="70" y="21" textAnchor="middle" fill="var(--text-muted)" fontSize="11">↯ Backup Load</text>
+        <text x="70" y="44" textAnchor="middle" fill="var(--text)" fontSize="14" fontWeight="700" fontFamily="JetBrains Mono, monospace">
           {format(live?.totalBackupPower, live?.totalBackupPowerUnit || 'W')}
         </text>
       </g>
 
       {/* Home Load */}
       <g transform="translate(505, 18)">
-        <rect width="120" height="72" rx="10" fill="#09090b" stroke={loadFlow ? '#3b82f6' : '#27272a'} />
-        <text x="14" y="25" fill="#a1a1aa" fontSize="11">⌂ Home Load</text>
-        <text x="14" y="52" fill="#fafafa" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+        <rect width="120" height="72" rx="10" fill="var(--bg)" stroke={loadFlow ? '#3b82f6' : 'var(--border)'} />
+        <text x="14" y="25" fill="var(--text-muted)" fontSize="11">⌂ Home Load</text>
+        <text x="14" y="52" fill="var(--text)" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
           {format(live?.pLoad, live?.pLoadUnit || 'W')}
         </text>
       </g>
 
       {/* Battery */}
       <g transform="translate(505, 118)">
-        <rect width="120" height="72" rx="10" fill="#09090b" stroke={battCharging ? '#10b981' : battDischarging ? '#a855f7' : '#27272a'} />
-        <text x="14" y="24" fill="#a1a1aa" fontSize="11">🔋 {soc}% · {battLabel}</text>
-        <text x="14" y="52" fill="#fafafa" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
+        <rect width="120" height="72" rx="10" fill="var(--bg)" stroke={battCharging ? '#10b981' : battDischarging ? '#a855f7' : 'var(--border)'} />
+        <text x="14" y="24" fill="var(--text-muted)" fontSize="11">🔋 {soc}% · {battLabel}</text>
+        <text x="14" y="52" fill="var(--text)" fontSize="15" fontWeight="700" fontFamily="JetBrains Mono, monospace">
           {format(live?.batteryP, live?.batteryPUnit || 'W')}
         </text>
       </g>
@@ -673,59 +673,59 @@ function InteractiveChart({ curve, seriesDefs, mode = 'line', period = 'day' }) 
 
           {mode === 'bar'
             ? curve.map((pt, ptIdx) => {
-                const groupW = (plotW / Math.max(1, curve.length)) * 0.76
-                const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
-                const startX = x(ptIdx) - groupW / 2
-                return activeSeries.map((s, sIdx) => {
-                  const val = Number(pt[s.key])
-                  if (!Number.isFinite(val)) return null
-                  const zeroY = yLeft(0)
-                  const valY = yLeft(val)
-                  const barH = Math.max(1, Math.abs(zeroY - valY))
-                  return (
-                    <rect
-                      key={`${ptIdx}-${s.key}`}
-                      x={startX + sIdx * barW}
-                      y={Math.min(zeroY, valY)}
-                      width={Math.max(1.5, barW - 1)}
-                      height={barH}
-                      rx="3"
-                      fill={s.color}
-                      opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.4}
-                    />
-                  )
-                })
-              })
-            : activeSeries.map((s) => {
-                const yFn = s.axis === 'right' ? yRight : yLeft
-                const coords = curve
-                  .map((pt, i) => {
-                    const v = Number(pt[s.key])
-                    return Number.isFinite(v) ? [x(i), yFn(v)] : null
-                  })
-                  .filter(Boolean)
-                if (!coords.length) return null
-                const points = coords.map(([cx, cy]) => `${cx},${cy}`).join(' ')
+              const groupW = (plotW / Math.max(1, curve.length)) * 0.76
+              const barW = Math.max(2, groupW / Math.max(1, activeSeries.length))
+              const startX = x(ptIdx) - groupW / 2
+              return activeSeries.map((s, sIdx) => {
+                const val = Number(pt[s.key])
+                if (!Number.isFinite(val)) return null
                 const zeroY = yLeft(0)
-                const areaPath =
-                  s.axis !== 'right' && (s.key === 'power' || s.key === 'ppvInput')
-                    ? `M ${coords[0][0]},${zeroY} L ${coords.map(([cx, cy]) => `${cx},${cy}`).join(' L ')} L ${coords[coords.length - 1][0]},${zeroY} Z`
-                    : null
+                const valY = yLeft(val)
+                const barH = Math.max(1, Math.abs(zeroY - valY))
                 return (
-                  <g key={s.key}>
-                    {areaPath && <path d={areaPath} fill={s.color} opacity="0.1" />}
-                    <polyline
-                      points={points}
-                      fill="none"
-                      stroke={s.color}
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
-                    />
-                  </g>
+                  <rect
+                    key={`${ptIdx}-${s.key}`}
+                    x={startX + sIdx * barW}
+                    y={Math.min(zeroY, valY)}
+                    width={Math.max(1.5, barW - 1)}
+                    height={barH}
+                    rx="3"
+                    fill={s.color}
+                    opacity={hoverIdx === null || hoverIdx === ptIdx ? 0.92 : 0.4}
+                  />
                 )
-              })}
+              })
+            })
+            : activeSeries.map((s) => {
+              const yFn = s.axis === 'right' ? yRight : yLeft
+              const coords = curve
+                .map((pt, i) => {
+                  const v = Number(pt[s.key])
+                  return Number.isFinite(v) ? [x(i), yFn(v)] : null
+                })
+                .filter(Boolean)
+              if (!coords.length) return null
+              const points = coords.map(([cx, cy]) => `${cx},${cy}`).join(' ')
+              const zeroY = yLeft(0)
+              const areaPath =
+                s.axis !== 'right' && (s.key === 'power' || s.key === 'ppvInput')
+                  ? `M ${coords[0][0]},${zeroY} L ${coords.map(([cx, cy]) => `${cx},${cy}`).join(' L ')} L ${coords[coords.length - 1][0]},${zeroY} Z`
+                  : null
+              return (
+                <g key={s.key}>
+                  {areaPath && <path d={areaPath} fill={s.color} opacity="0.1" />}
+                  <polyline
+                    points={points}
+                    fill="none"
+                    stroke={s.color}
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray={s.axis === 'right' ? '5 4' : undefined}
+                  />
+                </g>
+              )
+            })}
 
           {hoverIdx !== null && (
             <line
@@ -785,7 +785,12 @@ function App() {
   const [nightlyBaseline, setNightlyBaseline] = useState(null)
   const [selectedPredSnapshot, setSelectedPredSnapshot] = useState(null)
   const [predFilter, setPredFilter] = useState('all')
+  const [predDate, setPredDate] = useState(() => todayStr('day'))
   const [predDayTab, setPredDayTab] = useState('today')
+  const [theme, setTheme] = useState(() => {
+    if (typeof window === 'undefined') return 'dark'
+    return window.localStorage.getItem('solar_monitor_theme') || 'dark'
+  })
   const [edlOutages, setEdlOutages] = useState([])
   const [edlStatus, setEdlStatus] = useState({ has_cookies: false, cookie_updated_at: null, acctNo: '1601237006' })
   const [edlSyncing, setEdlSyncing] = useState(false)
@@ -795,6 +800,11 @@ function App() {
   const [installPrompt, setInstallPrompt] = useState(null)
   const [showInstallBanner, setShowInstallBanner] = useState(false)
   const [isIosSafari, setIsIosSafari] = useState(false)
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    window.localStorage.setItem('solar_monitor_theme', theme)
+  }, [theme])
 
   useEffect(() => {
     const isInstalled =
@@ -1019,20 +1029,22 @@ function App() {
       .catch(() => setState('disconnected'))
   }, [])
 
-  const loadPredictionHistory = useCallback(async (typeFilter = '') => {
+  const loadPredictionHistory = useCallback(async (typeFilter = '', dateFilter = predDate) => {
     try {
-      const q = typeFilter && typeFilter !== 'all' ? `&type=${encodeURIComponent(typeFilter)}` : ''
-      const res = await fetch(`/api/ml-predictions?limit=60${q}`)
+      const params = new URLSearchParams({ limit: '60' })
+      if (typeFilter && typeFilter !== 'all') params.set('type', typeFilter)
+      if (dateFilter) params.set('date', dateFilter)
+      const res = await fetch(`/api/ml-predictions?${params}`)
       if (res.ok) {
         const json = await res.json()
         setPredictionHistory(json?.history || [])
         setNightlyBaseline(json?.nightly_baseline || null)
-        setSelectedPredSnapshot((prev) => prev || json?.latest || null)
+        setSelectedPredSnapshot(json?.latest || null)
       }
     } catch {
       // ignore
     }
-  }, [])
+  }, [predDate])
 
   const loadEdlOutages = useCallback(async () => {
     try {
@@ -1350,6 +1362,9 @@ function App() {
               </TabsTrigger>
             </TabsList>
 
+            <Button size="sm" onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}>
+              {theme === 'dark' ? '☀️ Light' : '🌙 Dark'}
+            </Button>
             <Button size="sm" onClick={() => setAutoRefresh((v) => !v)}>
               {autoRefresh ? `⏱ Auto: ${secondsLeft}s` : '⏱ Auto: Off'}
             </Button>
@@ -1883,26 +1898,26 @@ function App() {
           return (
             <div className="dashboard">
               {(() => {
-            const nowMs = Date.now()
-            const upcoming = edlOutages.find((o) => {
-              const s = Date.parse(`${String(o.start_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
-              const e = Date.parse(`${String(o.end_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
-              return Number.isFinite(e) && e > nowMs && Number.isFinite(s) && s - nowMs <= 24 * 3600_000
-            })
-            if (!upcoming) return null
-            return (
-              <div className="alert-banner warning">
-                <span>
-                  ⚡ <strong>Upcoming EDL Powercut ({upcoming.acct_name || 'Home'}):</strong>{' '}
-                  {String(upcoming.start_time).replace('T', ' ').slice(0, 16)} →{' '}
-                  {String(upcoming.end_time).replace('T', ' ').slice(0, 16)}
-                  {upcoming.description ? ` · ${upcoming.description}` : ''} (Battery SOC: {live?.soc ?? '—'}%)
-                </span>
-              </div>
-            )
-          })()}
+                const nowMs = Date.now()
+                const upcoming = edlOutages.find((o) => {
+                  const s = Date.parse(`${String(o.start_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
+                  const e = Date.parse(`${String(o.end_time || '').replace(/[Zz]|[+-]\d{2}:\d{2}$/, '')}+05:30`)
+                  return Number.isFinite(e) && e > nowMs && Number.isFinite(s) && s - nowMs <= 24 * 3600_000
+                })
+                if (!upcoming) return null
+                return (
+                  <div className="alert-banner warning">
+                    <span>
+                      ⚡ <strong>Upcoming EDL Powercut ({upcoming.acct_name || 'Home'}):</strong>{' '}
+                      {String(upcoming.start_time).replace('T', ' ').slice(0, 16)} →{' '}
+                      {String(upcoming.end_time).replace('T', ' ').slice(0, 16)}
+                      {upcoming.description ? ` · ${upcoming.description}` : ''} (Battery SOC: {live?.soc ?? '—'}%)
+                    </span>
+                  </div>
+                )
+              })()}
 
-          <div className="hero-row">
+              <div className="hero-row">
                 <div>
                   <Badge variant={activeMeta.variant}>{activeMeta.label}</Badge>
                   <h1>PV Production Predictions & History</h1>
@@ -2020,27 +2035,63 @@ function App() {
                 <CardHeader>
                   <div>
                     <CardTitle>Prediction History Log ({predictionHistory.length})</CardTitle>
-                    <CardDescription>Click any row to inspect its Today & Tomorrow hourly prediction curve above.</CardDescription>
+                    <CardDescription>
+                      {predDate ? `Showing D1 predictions for ${predDate}` : 'Showing all saved days'} · Click any row to inspect.
+                    </CardDescription>
                   </div>
-                  <TabsList>
-                    {[
-                      { id: 'all', label: 'All' },
-                      { id: 'auto_nightly', label: 'Nightly Auto' },
-                      { id: 'auto_hourly', label: 'Hourly Adaptive' },
-                      { id: 'manual_train', label: 'Manual Train' },
-                    ].map((f) => (
-                      <TabsTrigger
-                        key={f.id}
-                        active={predFilter === f.id}
+                  <div className="chart-controls">
+                    <div className="date-nav">
+                      <input
+                        type="date"
+                        aria-label="Filter predictions by date"
+                        value={predDate}
+                        onChange={(e) => {
+                          const d = e.target.value
+                          setPredDate(d)
+                          loadPredictionHistory(predFilter, d)
+                        }}
+                      />
+                      <Button
+                        size="sm"
                         onClick={() => {
-                          setPredFilter(f.id)
-                          loadPredictionHistory(f.id)
+                          const t = todayStr('day')
+                          setPredDate(t)
+                          loadPredictionHistory(predFilter, t)
                         }}
                       >
-                        {f.label}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
+                        Today
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={predDate === '' ? 'default' : 'outline'}
+                        onClick={() => {
+                          setPredDate('')
+                          loadPredictionHistory(predFilter, '')
+                        }}
+                      >
+                        All Days
+                      </Button>
+                    </div>
+                    <TabsList>
+                      {[
+                        { id: 'all', label: 'All' },
+                        { id: 'auto_nightly', label: 'Nightly Auto' },
+                        { id: 'auto_hourly', label: 'Hourly Adaptive' },
+                        { id: 'manual_train', label: 'Manual Train' },
+                      ].map((f) => (
+                        <TabsTrigger
+                          key={f.id}
+                          active={predFilter === f.id}
+                          onClick={() => {
+                            setPredFilter(f.id)
+                            loadPredictionHistory(f.id, predDate)
+                          }}
+                        >
+                          {f.label}
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </div>
                 </CardHeader>
                 <Separator />
                 <CardContent>
@@ -2265,7 +2316,7 @@ function App() {
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {})
+    navigator.serviceWorker.register('/sw.js').catch(() => { })
   })
 }
 

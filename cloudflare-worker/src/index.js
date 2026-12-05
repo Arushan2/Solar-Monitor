@@ -173,9 +173,19 @@ export default {
       if (request.method === 'GET') {
         const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 60)))
         const typeFilter = url.searchParams.get('type') || ''
-        const query = typeFilter
-          ? env.DB.prepare('SELECT * FROM pv_predictions WHERE trigger_type = ? ORDER BY id DESC LIMIT ?').bind(typeFilter, limit)
-          : env.DB.prepare('SELECT * FROM pv_predictions ORDER BY id DESC LIMIT ?').bind(limit)
+        const dateFilter = url.searchParams.get('date') || ''
+        const clauses = []
+        const binds = []
+        if (typeFilter) {
+          clauses.push('trigger_type = ?')
+          binds.push(typeFilter)
+        }
+        if (dateFilter) {
+          clauses.push('sl_date = ?')
+          binds.push(dateFilter)
+        }
+        const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+        const query = env.DB.prepare(`SELECT * FROM pv_predictions ${whereSql} ORDER BY id DESC LIMIT ?`).bind(...binds, limit)
         const rows = await query.all()
         return Response.json({ ok: true, predictions: rows.results || [] })
       }
