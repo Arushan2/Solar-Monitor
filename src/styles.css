@@ -458,11 +458,11 @@ select:focus {
   min-width: 0;
 }
 
-.dashboard > *,
+.dashboard>*,
 .ui-card,
 .ui-card-content,
-.bento-2col > *,
-.kpi-grid > * {
+.bento-2col>*,
+.kpi-grid>* {
   min-width: 0;
 }
 
@@ -617,7 +617,7 @@ select:focus {
 }
 
 .weather-hero-box {
-  background: #09090b;
+  background: var(--bg-subtle);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 16px;
@@ -973,6 +973,7 @@ select:focus {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
   .bento-2col,
   .weather-grid {
     grid-template-columns: 1fr;
@@ -987,28 +988,33 @@ select:focus {
     padding-bottom: 16px;
     margin-bottom: 18px;
   }
+
   .topbar-actions {
     width: 100%;
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
   }
+
   .hero-row,
   .ui-card-header {
     flex-direction: column;
     align-items: stretch !important;
     gap: 12px;
   }
+
   .ui-tabs-list {
     max-width: 100%;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
   }
+
   .chart-controls,
   .date-nav {
     width: 100%;
     flex-wrap: wrap;
   }
+
   .ui-table-wrap {
     -webkit-overflow-scrolling: touch;
   }
@@ -1018,11 +1024,13 @@ select:focus {
   .app-shell {
     padding: 12px 12px 36px;
   }
+
   .kpi-grid,
   .stat-tiles,
   .ml-grid {
     grid-template-columns: 1fr;
   }
+
   .ui-card-content,
   .ui-card-header {
     padding-left: 14px;
